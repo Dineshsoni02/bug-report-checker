@@ -1,0 +1,6 @@
+# How to install each project so that the code in its bug reports can run.
+
+["PrefectHQ/fastmcp"]
+package = "fastmcp"
+extras = ["apps", "code-mode", "events", "tasks"]
+also_install = ["fastapi"]

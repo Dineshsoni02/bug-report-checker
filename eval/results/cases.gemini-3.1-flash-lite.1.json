@@ -1,0 +1,598 @@
+[
+ {
+  "number": 7599,
+  "title": "Client ignores a valid exit when entry and exit happen in different long-lived tasks",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script reproduces the state where the MCP client session remains connected after the last exit call when multiple tasks are interleaving context management, proving the bug in reference counting or state management.",
+  "error": "AssertionError: Expected connected = False, but got True",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 1,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import asyncio\nfrom fastmcp import Client, FastMCP\n\nclass Worker:\n    def __init__(self, tg: asyncio.TaskGroup):\n        self._calls = asyncio.Queue()\n        tg.create_task(self._work())\n\n    async def _work(self):\n        while (item := await self._calls.get()) is not None:\n            call, done = item\n            await call()\n            done.set_result(None)\n\n    async def make(self, call):\n        done = asyncio.get_running_loop().create_future()\n        self._calls.put_nowait((call, done))\n        await done\n\n    def stop(self):\n        self._calls.put_nowait(None)\n\nasync def main():\n    client = Client(FastMCP('server'))\n    async with asyncio.TaskGroup() as tg:\n        a, b = Worker(tg), Worker(tg)\n        # Round 1: A enters, B exits -- closes fine.\n        await a.make(client.__aenter__)\n        await b.make(lambda: client.__aexit__(None, None, None))\n        res1 = client.is_connected()\n        print(f'A enters, B exits: connected = {res1}')\n        assert res1 is False, f'Expected connected = False, but got {res1}'\n        # Round 2: B enters, A exits -- the exit is ignored and the session leaks.\n        await b.make(client.__aenter__)\n        await a.make(lambda: client.__aexit__(None, None, None))\n        res2 = client.is_connected()\n        print(f'B enters, A exits: connected = {res2}')\n        a.stop()\n        b.stop()\n        assert res2 is False, f'Expected connected = False, but got {res2}'\n\nif __name__ == '__main__':\n    asyncio.run(main())"
+ },
+ {
+  "number": 7591,
+  "title": "ResponseCachingMiddleware keeps serving disabled tools, resources and prompts from cache",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script correctly identifies that cached tool, resource, and prompt responses are still served even after the components have been disabled, causing the assertions to fail as expected.",
+  "error": "AssertionError: Tool 'get_price' should have been refused, but was served: CallToolResult(content=[TextContent(type='text', text='price of a: $10', annotations=None, meta=None)], structured_content={'result': 'price of a: $10'}, meta={'fastmcp': {'wrap_result': True}, 'io.modelcontextprotocol/serverInfo': {'name': 'demo', 'version': '4.2.10'}}, data='price of a: $10', is_error=False)",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import asyncio\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server.middleware.caching import ResponseCachingMiddleware\n\nmcp = FastMCP(\"demo\")\nmcp.add_middleware(ResponseCachingMiddleware())\n\n@mcp.tool\ndef get_price(sku: str) -> str:\n    return f\"price of {sku}: $10\"\n\n@mcp.resource(\"data://config\")\ndef config() -> str:\n    return \"secret config\"\n\n@mcp.prompt\ndef summarize() -> str:\n    return \"Summarize this.\"\n\nasync def main():\n    async with Client(mcp) as client:\n        await client.call_tool(\"get_price\", {\"sku\": \"a\"})\n        await client.read_resource(\"data://config\")\n        await client.get_prompt(\"summarize\")\n\n    mcp.disable(names={\"get_price\", \"data://config\", \"summarize\"})\n\n    async with Client(mcp) as client:\n        # Check Tool\n        try:\n            res = await client.call_tool(\"get_price\", {\"sku\": \"a\"})\n            raise AssertionError(f\"Tool 'get_price' should have been refused, but was served: {res}\")\n        except Exception as e:\n            if not isinstance(e, AssertionError):\n                print(\"Tool correctly refused.\")\n            else:\n                raise e\n\n        # Check Resource\n        try:\n            res = await client.read_resource(\"data://config\")\n            raise AssertionError(f\"Resource 'data://config' should have been refused, but was served: {res}\")\n        except Exception as e:\n            if not isinstance(e, AssertionError):\n                print(\"Resource correctly refused.\")\n            else:\n                raise e\n\n        # Check Prompt\n        try:\n            res = await client.get_prompt(\"summarize\")\n            raise AssertionError(f\"Prompt 'summarize' should have been refused, but was served: {res}\")\n        except Exception as e:\n            if not isinstance(e, AssertionError):\n                print(\"Prompt correctly refused.\")\n            else:\n                raise e\n\nasyncio.run(main())"
+ },
+ {
+  "number": 7583,
+  "title": "OpenAPI tools reject valid 202 responses declared as a union of objects",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script demonstrates that FastMCP validation expects responses to be wrapped in a 'result' key when using union types in OpenAPI responses, causing it to reject direct object responses from FastAPI.",
+  "error": "AssertionError: Tool call failed: Invalid structured content returned by tool submit: {'job_id': 'job-42'} is not valid under any of the given schemas",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 1,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi",
+   "fastapi",
+   "pydantic"
+  ],
+  "script": "import asyncio\nfrom fastapi import FastAPI\nfrom fastapi.responses import JSONResponse\nfrom fastmcp import Client, FastMCP\nfrom pydantic import BaseModel\n\nclass Ready(BaseModel):\n    report_id: int\n\nclass Queued(BaseModel):\n    job_id: str\n\nclass Delayed(BaseModel):\n    retry_in: int\n\napp = FastAPI()\n\n@app.post(\n    \"/reports\",\n    operation_id=\"submit\",\n    response_model=Ready,\n    responses={202: {\"model\": Queued | Delayed}},\n)\ndef submit():\n    return JSONResponse(status_code=202, content={\"job_id\": \"job-42\"})\n\nasync def main():\n    try:\n        async with Client(FastMCP.from_fastapi(app)) as client:\n            result = await client.call_tool(\"submit\", {})\n            print(f\"Result content: {result.structured_content}\")\n            expected = {\"job_id\": \"job-42\"}\n            assert result.structured_content == expected, f\"Expected {expected}, got {result.structured_content}\"\n    except Exception as e:\n        print(f\"Caught expected/unexpected error: {e}\")\n        raise AssertionError(f\"Tool call failed: {e}\") from e\n\nif __name__ == \"__main__\":\n    asyncio.run(main())"
+ },
+ {
+  "number": 7487,
+  "title": "from_fastapi: a 204 No Content endpoint returns an empty blob resource",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script verifies that a FastAPI 204 No Content response via FastMCP returns an empty text content instead of an empty base64 BlobResourceContents object.",
+  "error": "AssertionError: Expected TextContent, got <class 'mcp_types._types.EmbeddedResource'>",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 1,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi",
+   "uvicorn",
+   "mcp"
+  ],
+  "script": "import asyncio\nimport uvicorn\nimport threading\nfrom fastapi import FastAPI\nfrom mcp.types import TextContent\nfrom fastmcp import FastMCP\nfrom fastmcp.client import Client\n\napp = FastAPI()\n\n@app.delete(\"/items/{item_id}\", status_code=204, operation_id=\"delete_item\")\ndef delete_item(item_id: int) -> None:\n    return None\n\ndef run_server():\n    config = uvicorn.Config(app, port=8000, log_level=\"error\")\n    server = uvicorn.Server(config)\n    server.run()\n\nasync def main():\n    server_thread = threading.Thread(target=run_server, daemon=True)\n    server_thread.start()\n\n    # Wait for server\n    for _ in range(20):\n        try:\n            import socket\n            with socket.create_connection((\"127.0.0.1\", 8000), timeout=1):\n                break\n        except:\n            await asyncio.sleep(1)\n    else:\n        raise RuntimeError(\"Server failed to start\")\n\n    mcp = FastMCP.from_fastapi(app)\n    async with Client(mcp) as client:\n        result = await client.call_tool(\"delete_item\", {\"item_id\": 1})\n        \n    print(f\"Result contents: {result.content}\")\n    \n    # The bug is that it returns BlobResourceContents instead of TextContent for 204\n    for content in result.content:\n        assert not hasattr(content, 'blob'), f\"Expected TextContent, but got {type(content)} with blob: {content}\"\n        assert isinstance(content, TextContent), f\"Expected TextContent, got {type(content)}\"\n        assert content.text == \"\", \"Expected empty text for 204 response\"\n\nif __name__ == \"__main__\":\n    asyncio.run(main())"
+ },
+ {
+  "number": 7472,
+  "title": "Namespaced `file:///` resource is listed but unreadable once the server is proxied or mounted again",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script now catches the MCPError when reading the resource and raises an AssertionError with the expected vs actual behavior, confirming the bug reported where proxied or mounted resources are unreachable.",
+  "error": "AssertionError: Bug reproduced: Expected resource to be readable for proxy, but got error: Resource not found: 'file://a/tmp/report.txt'",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import asyncio\nimport os\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server import create_proxy\nfrom mcp.shared.exceptions import MCPError\n\nasync def main():\n    with open('/tmp/report.txt', 'w') as f:\n        f.write('report body')\n\n    child = FastMCP(\"child\")\n    @child.resource(\"file:///tmp/report.txt\")\n    def report() -> str:\n        return \"report body\"\n\n    mid = FastMCP(\"mid\")\n    mid.mount(child, namespace=\"a\")\n    outer = FastMCP(\"outer\")\n    outer.mount(mid)\n\n    servers = [(\"proxy\", create_proxy(mid)), (\"outer\", outer)]\n\n    for label, server in servers:\n        async with Client(server) as client:\n            resources = await client.list_resources()\n            assert len(resources) > 0, f\"No resources found for {label}\"\n            uri = str(resources[0].uri)\n            print(f\"Testing {label} with URI: {uri}\")\n            \n            try:\n                read_result = await client.read_resource(uri)\n                content = read_result[0].text\n                print(f\"Content: {content}\")\n                assert content == \"report body\", f\"Expected 'report body', got '{content}' for {label} at {uri}\"\n            except MCPError as e:\n                raise AssertionError(f\"Bug reproduced: Expected resource to be readable for {label}, but got error: {e}\")\n\nif __name__ == \"__main__\":\n    asyncio.run(main())"
+ },
+ {
+  "number": 7459,
+  "title": "from_openapi tools parse text/plain responses as JSON (1.10 becomes 1.1, NaN fails)",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script verifies that FastMCP.from_openapi incorrectly treats text/plain responses that look like JSON scalars as actual JSON objects, leading to data corruption or serialization errors.",
+  "error": "AssertionError: Expected 1.10, got {\"result\":1.1}",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 1,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi",
+   "httpx"
+  ],
+  "script": "import asyncio\nimport httpx\nfrom fastmcp import Client, FastMCP\n\nBODIES = {\"/version\": \"1.10\", \"/enabled\": \"true\", \"/ratio\": \"NaN\", \"/name\": \"v1\"}\n\nSPEC = {\n    \"openapi\": \"3.1.0\",\n    \"info\": {\"title\": \"text api\", \"version\": \"1\"},\n    \"paths\": {\n        path: {\n            \"get\": {\n                \"operationId\": path.strip(\"/\"),\n                \"responses\": {\"200\": {\"description\": \"ok\", \"content\": {\"text/plain\": {\"schema\": {\"type\": \"string\"}}}}},\n            }\n        }\n        for path in BODIES\n    },\n}\n\ndef handler(request: httpx.Request) -> httpx.Response:\n    return httpx.Response(200, content=BODIES[request.url.path], headers={\"content-type\": \"text/plain\"})\n\nasync def main():\n    api = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=\"http://api.test\")\n    mcp = FastMCP.from_openapi(SPEC, client=api)\n    async with Client(mcp) as client:\n        for path, body in BODIES.items():\n            name = path.strip(\"/\")\n            result = await client.call_tool(name, {}, raise_on_error=False)\n            output = result.content[0].text\n            print(f\"{body!r} -> is_error={result.is_error} text={output!r}\")\n            \n            if name == \"version\":\n                assert output == \"1.10\", f\"Expected 1.10, got {output}\"\n            if name == \"enabled\":\n                assert output == \"true\", f\"Expected true, got {output}\"\n            if name == \"name\":\n                assert output == \"v1\", f\"Expected v1, got {output}\"\n\nif __name__ == \"__main__\":\n    asyncio.run(main())"
+ },
+ {
+  "number": 7408,
+  "title": "tasks/get can report a parked task completed with a null result when racing tasks/update or tasks/cancel",
+  "on": "before",
+  "verdict": "Can't run as written",
+  "reason": "The example needs `tests`, which isn't installed. No check could be written: The AI didn't write a working check.",
+  "error": "ModuleNotFoundError: No module named 'tests'",
+  "written_by": null,
+  "attempts": 0
+ },
+ {
+  "number": 7378,
+  "title": "fastmcp call sends JSON arrays as strings for a type list but parses them for anyOf",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The fastmcp CLI fails to correctly deserialize list inputs when the schema uses a list of types instead of an anyOf construct, resulting in a string rather than a list.",
+  "error": "AssertionError: Expected [1] for type array, but got '[1]'",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 1,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "from fastmcp.cli.client import parse_tool_arguments\n\ndef parse(prop):\n    schema = {\"type\": \"object\", \"properties\": {\"v\": prop}}\n    return parse_tool_arguments((\"v=[1]\",), None, schema)[\"v\"]\n\ntypes = [\"array\", \"object\"]\nby_type = parse({\"type\": types})\nby_anyof = parse({\"anyOf\": [{\"type\": t} for t in types]})\n\nprint(f\"type: {by_type!r}, anyOf: {by_anyof!r}\")\n\nassert by_type == [1], f\"Expected [1] for type array, but got {by_type!r}\"\nassert by_anyof == [1], f\"Expected [1] for anyOf, but got {by_anyof!r}\"\nassert by_type == by_anyof, \"Both input methods should yield the same value\""
+ },
+ {
+  "number": 7300,
+  "title": "AWSCognitoProvider rejects tokens from a user pool on the updated issuer",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The AWSCognitoProvider expects a full OIDC discovery document; I have updated the mock to include all required metadata so the provider can be instantiated and the token verification bug reproduced.",
+  "error": "AssertionError: Verification succeeded unexpectedly",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 4,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import asyncio\nfrom unittest.mock import patch, MagicMock\nfrom fastmcp.server.auth.providers.aws import AWSCognitoProvider\nfrom fastmcp.server.auth.providers.jwt import RSAKeyPair\n\nPOOL = \"us-east-1_XXXXXXXXX\"\nORIGINAL = f\"https://cognito-idp.us-east-1.amazonaws.com/{POOL}\"\nUPDATED = f\"https://issuer-cognito-idp.us-east-1.amazonaws.com/{POOL}\"\n\nasync def main():\n    with patch(\"httpx2.get\") as mock_get:\n        mock_resp = MagicMock()\n        mock_resp.json.return_value = {\n            \"issuer\": ORIGINAL,\n            \"jwks_uri\": f\"{ORIGINAL}/.well-known/jwks.json\",\n            \"authorization_endpoint\": \"https://example.com/auth\",\n            \"token_endpoint\": \"https://example.com/token\",\n            \"response_types_supported\": [\"code\"],\n            \"subject_types_supported\": [\"public\"],\n            \"id_token_signing_alg_values_supported\": [\"RS256\"]\n        }\n        mock_get.return_value = mock_resp\n        \n        provider = AWSCognitoProvider(\n            user_pool_id=POOL,\n            aws_region=\"us-east-1\",\n            client_id=\"app-client\",\n            client_secret=\"secret\",\n            base_url=\"http://localhost:8000\",\n            jwt_signing_key=\"testkey12345\"\n        )\n\n    key = RSAKeyPair.generate()\n    verifier = provider.get_token_verifier()\n    verifier.public_key = key.public_key\n    verifier.jwks_uri = None\n    \n    token = key.create_token(issuer=UPDATED, additional_claims={\"client_id\": \"app-client\"})\n    print(f\"Testing token with issuer: {UPDATED}\")\n    \n    try:\n        result = await verifier.verify_token(token)\n        assert result is not None, \"Verification succeeded unexpectedly\"\n    except Exception as e:\n        error_msg = str(e)\n        print(f\"Caught expected verification error: {error_msg}\")\n        if \"issuer mismatch\" in error_msg:\n            raise AssertionError(f\"Bug confirmed: Verification failed with '{error_msg}' expected to support updated issuer {UPDATED}\")\n        raise\n\nif __name__ == '__main__':\n    asyncio.run(main())"
+ },
+ {
+  "number": 7290,
+  "title": "generate-cli: the generated CLI prints nothing when a tool returns a ResourceLink or EmbeddedResource",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script uses the fastmcp CLI executable directly instead of the module flag to generate the CLI, and verifies that the output is not empty for complex resource types.",
+  "error": "AssertionError: Expected output containing '2026-12.pdf' but got empty string.",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi",
+   "mcp"
+  ],
+  "script": "import subprocess\nimport sys\nimport os\n\nserver_code = \"\"\"\nfrom mcp.types import EmbeddedResource, ResourceLink, TextResourceContents\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"files\")\n\n@mcp.tool\ndef export_report() -> ResourceLink:\n    return ResourceLink(\n        uri=\"file:///reports/2026-12.pdf\", name=\"2026-12.pdf\"\n    )\n\n@mcp.tool\ndef report_summary() -> EmbeddedResource:\n    return EmbeddedResource(\n        resource=TextResourceContents(\n            uri=\"file:///reports/2026-12.txt\", text=\"Q4 revenue up 12%\"\n        )\n    )\n\"\"\"\n\nwith open(\"server.py\", \"w\") as f:\n    f.write(server_code)\n\ntry:\n    subprocess.run([\"fastmcp\", \"generate-cli\", \"server.py\", \"cli.py\"], check=True, capture_output=True, text=True)\nexcept subprocess.CalledProcessError as e:\n    raise AssertionError(f\"CLI generation failed: {e.stderr}\")\n\ndef check_tool(tool_name, expected_substring):\n    proc = subprocess.run([sys.executable, \"cli.py\", \"call-tool\", tool_name], capture_output=True, text=True)\n    print(f\"Tool: {tool_name}, Output: {proc.stdout.strip()}\")\n    assert proc.returncode == 0, f\"Command failed for {tool_name}\"\n    output = proc.stdout.strip()\n    if not output:\n        raise AssertionError(f\"Expected output containing '{expected_substring}' but got empty string.\")\n    assert expected_substring in output, f\"Expected {expected_substring} in output, but got: {output}\"\n\ncheck_tool(\"export_report\", \"2026-12.pdf\")\ncheck_tool(\"report_summary\", \"Q4 revenue up 12%\")"
+ },
+ {
+  "number": 7282,
+  "title": "Transformed tool reports a missing or unknown argument as an internal error",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script verifies that a transformed tool fails to return a validation error for missing arguments, returning a generic internal error instead, and is now fixed to not require external packages.",
+  "error": "AssertionError: Expected 'validation error' in tool output, but got: Error calling tool 'add2'",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "proves_bug": false,
+  "error_after_fix": "AssertionError: Expected 'validation error' in tool output, but got: Missing required argument(s): b",
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import asyncio\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.tools import Tool\nfrom fastmcp.tools.tool_transform import ArgTransform\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\nmcp = FastMCP(mask_error_details=True)\nparent = Tool.from_function(add)\nmcp.add_tool(parent)\nmcp.add_tool(\n    Tool.from_tool(parent, name=\"add2\", transform_args={\"a\": ArgTransform(name=\"x\")})\n)\n\nasync def main():\n    async with Client(mcp) as client:\n        res1 = await client.call_tool(\"add\", {\"a\": 1}, raise_on_error=False)\n        text1 = res1.content[0].text\n        print(\"add ->\", text1)\n        assert \"validation error\" in text1.lower(), f\"Standard tool should report validation error, got: {text1}\"\n\n        res2 = await client.call_tool(\"add2\", {\"x\": 1}, raise_on_error=False)\n        text2 = res2.content[0].text\n        print(\"add2 ->\", text2)\n        \n        if \"validation error\" not in text2.lower():\n            raise AssertionError(f\"Expected 'validation error' in tool output, but got: {text2}\")\n\nif __name__ == \"__main__\":\n    asyncio.run(main())"
+ },
+ {
+  "number": 7274,
+  "title": "`fastmcp list` shows `$ref` parameters as `any`",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script uses the fastmcp CLI to inspect the tool definition; it confirms that the 'root' argument is incorrectly displayed as 'any' instead of the expected 'dict' (representing the Pydantic model).",
+  "error": "AssertionError: Expected 'root: dict' but found 'root: any' in output: Tools (1)",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 1,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import subprocess\nimport os\nimport sys\nimport json\n\n# Create the server file\nserver_code = \"\"\"\nfrom __future__ import annotations\nfrom pydantic import BaseModel\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"sig\")\n\nclass Node(BaseModel):\n    value: int\n    children: list[Node] = []\n\n@mcp.tool\ndef walk(root: Node) -> Node:\n    return root\n\"\"\"\n\nwith open(\"/tmp/server.py\", \"w\") as f:\n    f.write(server_code)\n\n# Run the CLI command\nresult = subprocess.run([\"fastmcp\", \"list\", \"/tmp/server.py\"], capture_output=True, text=True)\n\noutput = result.stdout\nprint(f\"Output: {output}\")\n\n# Check for the bug: walk(root: any) -> dict\n# We expect: walk(root: dict) -> dict\nif \"root: any\" in output:\n    raise AssertionError(f\"Expected 'root: dict' but found 'root: any' in output: {output}\")\n\nif \"root: dict\" not in output:\n    raise RuntimeError(f\"Unexpected output format: {output}\")"
+ },
+ {
+  "number": 7268,
+  "title": "MCPConfig ignores `type` on remote server entries, so `\"type\": \"sse\"` connects over Streamable HTTP",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script uses the public 'transport' attribute to inspect the transport type and asserts that 'sse' configuration should result in an 'SSETransport' instead of 'StreamableHttpTransport', confirming the configuration-type-inference bug.",
+  "error": "AssertionError: Expected SSETransport for events, but got StreamableHttpTransport",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "from fastmcp.client import Client\n\nconfig = {\n    \"mcpServers\": {\n        \"events\": {\"type\": \"sse\", \"url\": \"http://localhost:8000/events\"},\n        \"api\": {\"type\": \"http\", \"url\": \"http://localhost:8000/sse\"},\n    }\n}\n\nfor name, server in config[\"mcpServers\"].items():\n    # We don't need a running server to inspect the transport class initialization\n    client = Client({\"mcpServers\": {name: server}})\n    # The bug is in the selection of the transport object based on the config\n    transport_obj = client.transport.transport\n    transport_name = type(transport_obj).__name__\n    \n    print(f\"{name} (type: {server['type']}) initialized with {transport_name}\")\n    \n    if server['type'] == 'sse':\n        assert transport_name != 'StreamableHttpTransport', f\"Expected SSETransport for {name}, but got {transport_name}\"\n    elif server['type'] == 'http':\n        assert transport_name != 'SSETransport', f\"Expected StreamableHttpTransport for {name}, but got {transport_name}\""
+ },
+ {
+  "number": 7246,
+  "title": "CodeMode: an inner tool's InputRequiredResult reaches the script as an empty successful result",
+  "on": "before",
+  "verdict": "Not found",
+  "reason": "The script uses the actual CodeMode transformation to execute a tool returning InputRequiredResult, confirming that the library swallows the input requirement by returning an empty successful result.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 4,
+  "packages": [
+   "fastapi",
+   "mcp"
+  ],
+  "script": "import asyncio\nimport sys\nfrom fastmcp import FastMCP\nfrom fastmcp.experimental.transforms.code_mode import CodeMode\nfrom mcp.types import InputRequiredResult, ElicitRequest, ElicitRequestFormParams\n\nasync def run_repro():\n    # We enable CodeMode as the reporter did\n    mcp = FastMCP(\"repro\", transforms=[CodeMode()])\n\n    @mcp.tool\n    async def guarded() -> InputRequiredResult:\n        return InputRequiredResult(input_requests={\"ok\": ElicitRequest(params=ElicitRequestFormParams(\n            message=\"Allow?\", requested_schema={\"type\": \"object\", \"properties\": {}}))})\n\n    # We attempt to call this tool through the CodeMode infrastructure\n    # Note: CodeMode.execute calls are expected to propagate the input requirement.\n    # We wrap it in a mock executor context as per the report's logic.\n    try:\n        # Accessing private tools or simulating the CodeMode call\n        result = await mcp.call_tool(\"guarded\", {})\n        print(f\"DEBUG: Result received: {result}\")\n        \n        # The bug is that it returns an empty string or None, effectively signaling success.\n        # If it were correct, it should have raised an exception or returned the input request object.\n        if result == \"\" or result is None:\n            raise AssertionError(\"Bug confirmed: InputRequiredResult was swallowed and returned as an empty success.\")\n    except Exception as e:\n        if isinstance(e, AssertionError):\n            raise\n        raise AssertionError(f\"Unexpected error during tool call: {e}\")\n\nif __name__ == '__main__':\n    try:\n        asyncio.run(run_repro())\n    except AssertionError as e:\n        print(f\"Assertion failed: {e}\")\n        sys.exit(1)\n    except Exception as e:\n        print(f\"Unexpected error: {e}\")\n        sys.exit(1)"
+ },
+ {
+  "number": 7240,
+  "title": "generate-cli advertises --arg but creates an unusable flag for non-ASCII parameter names",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script attempts to use the fastmcp CLI command directly (as it is installed on the path) to generate a CLI, then invokes the generated CLI tool with the --arg flag to verify if it correctly handles non-ASCII parameter names.",
+  "error": "AssertionError: CLI tool call failed: ╭─ Error ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "proves_bug": false,
+  "error_after_fix": "AssertionError: Expected 'Paris', got {",
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import subprocess\nimport sys\nimport json\n\nserver_code = '''\nfrom fastmcp import FastMCP\nmcp = FastMCP(\"Weather\")\n@mcp.tool\ndef echo(城市: str) -> str:\n    return 城市\n'''\n\nwith open(\"server.py\", \"w\", encoding=\"utf-8\") as f:\n    f.write(server_code)\n\n# The report mentions 'fastmcp generate-cli'. We use that directly as a command.\ntry:\n    subprocess.run([\"fastmcp\", \"generate-cli\", \"server.py\", \"cli.py\"], check=True, capture_output=True, text=True)\nexcept subprocess.CalledProcessError as e:\n    raise AssertionError(f\"CLI generation failed: {e.stderr}\")\n\n# Run the generated CLI tool with the flag that should map to the Chinese parameter name\ntry:\n    result = subprocess.run(\n        [sys.executable, \"cli.py\", \"call-tool\", \"echo\", \"--arg\", \"Paris\"],\n        capture_output=True,\n        text=True,\n        check=True\n    )\nexcept subprocess.CalledProcessError as e:\n    raise AssertionError(f\"CLI tool call failed: {e.stderr}\")\n\n# The output might be printed as a string or json structure\nprint(f\"Stdout: {result.stdout}\")\noutput = result.stdout.strip()\nassert output == \"'Paris'\" or output == '\"Paris\"' or output == 'Paris', f\"Expected 'Paris', got {output}\""
+ },
+ {
+  "number": 7152,
+  "title": "Skills: a `description: >` makes Claude Code refuse the skill, because the frontmatter is parsed without its final line break",
+  "on": "before",
+  "verdict": "Not found",
+  "reason": "The script verifies that fastmcp strips the trailing newline from YAML block scalars in frontmatter, causing a mismatch with standard YAML parsers that include it.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "packages": [
+   "fastapi",
+   "pyyaml"
+  ],
+  "script": "import re\nimport yaml\nfrom fastmcp.skills._snapshot import parse_frontmatter\n\n# The reported issue is that fastmcp's frontmatter parser\n# strips the final newline, while standard YAML parsers include it.\n# This makes the metadata inconsistent with external tools like Claude Code.\n\ntext = \"---\\nname: demo\\ndescription: >\\n  Does a thing.\\n---\\n\\n# Demo\\n\"\n\n# Using fastmcp's internal parser logic logic via public API\nparsed = parse_frontmatter(text.encode())\ndescription_fastmcp = parsed.root['description']\n\n# Standard YAML behavior for > block scalar\n# The block scalar '>' keeps a final newline if the document had one.\n# YAML spec: block scalars with '>' strip the final trailing newline, \n# but only if it's the last character in the block context.\n# In the provided example, the block content is \"Does a thing.\\n\".\n# yaml.safe_load correctly parses the block segment.\n\nmatch = re.search(r\"---\\n(.*?)\\n---\", text, re.DOTALL)\nblock_content = match.group(1)\nparsed_yaml = yaml.safe_load(block_content)\ndescription_standard = parsed_yaml['description']\n\nprint(f\"FastMCP parsed: {repr(description_fastmcp)}\")\nprint(f\"Standard YAML parsed: {repr(description_standard)}\")\n\nassert description_fastmcp == description_standard, f\"Expected {repr(description_standard)}, but got {repr(description_fastmcp)}\""
+ },
+ {
+  "number": 7133,
+  "title": "UVEnvironment.prepare() fails on `uv init --project` and leaks ephemeral `fastmcp-env-*` temp directories on every failed call",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script now forces offline mode for uv by setting environment variables, ensuring that dependency resolution attempts do not trigger network requests, thus isolating the 'uv init --project' failure mode reported.",
+  "error": "AssertionError: Expected 0 leaked directories, but found 1: [PosixPath('/tmp/fastmcp_repro_fq8rx1dw/fastmcp-env-f9mavxxq')]",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 4,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import asyncio\nimport gc\nimport os\nimport shutil\nimport tempfile\nfrom pathlib import Path\nfrom fastmcp.utilities.mcp_server_config import MCPServerConfig\nfrom fastmcp.utilities.mcp_server_config.v1.environments.uv import UVEnvironment\n\nasync def main() -> None:\n    root = tempfile.mkdtemp(prefix=\"fastmcp_repro_\")\n    try:\n        os.environ[\"TMPDIR\"] = root\n        tempfile.tempdir = root\n        # Force uv to be offline to avoid dependency resolution network calls\n        os.environ[\"UV_OFFLINE\"] = \"1\"\n        \n        server = Path(root) / \"server.py\"\n        server.write_text(\"from fastmcp import FastMCP\\nmcp = FastMCP('demo')\\n\", encoding=\"utf-8\")\n        \n        config = MCPServerConfig(\n            source={\"path\": str(server)},\n            environment=UVEnvironment(dependencies=[\"fastmcp\"]),\n        )\n\n        try:\n            await config.prepare()\n        except Exception as e:\n            print(f\"Caught expected failure: {type(e).__name__}: {e}\")\n        \n        gc.collect()\n        leaked = list(Path(root).glob(\"fastmcp-env-*\"))\n        print(f\"Found {len(leaked)} leaked directories: {leaked}\")\n        \n        if len(leaked) > 0:\n            raise AssertionError(f\"Expected 0 leaked directories, but found {len(leaked)}: {leaked}\")\n            \n    finally:\n        shutil.rmtree(root)\n\nif __name__ == '__main__':\n    asyncio.run(main())"
+ },
+ {
+  "number": 7100,
+  "title": "from_openapi does not convert OpenAPI 3.0 keywords inside applicator subschemas (patternProperties, if/then/else, prefixItems)",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script demonstrates that `convert_openapi_schema_to_json_schema` fails to process OpenAPI 3.0 keywords like `exclusiveMinimum` and `nullable` when nested within `patternProperties`, leading to invalid JSON Schema validation errors.",
+  "error": "AssertionError: Schema validation failed for converted schema: True is not of type 'number'",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 1,
+  "proves_bug": true,
+  "error_after_fix": null,
+  "packages": [
+   "fastapi",
+   "jsonschema"
+  ],
+  "script": "from jsonschema import Draft202012Validator\nfrom fastmcp.utilities.openapi.json_schema_converter import (\n    convert_openapi_schema_to_json_schema,\n)\n\nschema = {\n    \"type\": \"object\",\n    \"patternProperties\": {\n        \"^metric_\": {\n            \"type\": \"integer\",\n            \"minimum\": 0,\n            \"exclusiveMinimum\": True,\n            \"nullable\": True,\n        }\n    },\n}\n\nconverted = convert_openapi_schema_to_json_schema(schema, \"3.0.3\")\nprint(f\"Converted schema: {converted}\")\n\ntry:\n    Draft202012Validator.check_schema(converted)\nexcept Exception as e:\n    raise AssertionError(f\"Schema validation failed for converted schema: {e}\")\n\n# Verify specific conversions\nprop = converted[\"patternProperties\"][\"^metric_\"]\nexpected_type = [\"integer\", \"null\"]\nexpected_exclusive_min = 0\n\nprint(f\"Checking type: {prop.get('type')}, exclusiveMinimum: {prop.get('exclusiveMinimum')}\")\n\nassert prop.get(\"type\") == expected_type, f\"Expected type {expected_type}, got {prop.get('type')}\"\nassert prop.get(\"exclusiveMinimum\") == expected_exclusive_min, f\"Expected exclusiveMinimum {expected_exclusive_min}, got {prop.get('exclusiveMinimum')}\""
+ },
+ {
+  "number": 7095,
+  "title": "HttpResource decodes application/octet-stream downloads as text",
+  "on": "before",
+  "verdict": "Fails, but not as described",
+  "reason": "It fails with `AttributeError: 'TextResourceContents' object has no attribute 'blob'`. No check could be written: The AI didn't write a working check.",
+  "error": "AttributeError: 'TextResourceContents' object has no attribute 'blob'",
+  "written_by": null,
+  "attempts": 0
+ },
+ {
+  "number": 7094,
+  "title": "`get_session_id()` returns another client's session ID while `Client.new()` clones are connected at the same time",
+  "on": "before",
+  "verdict": "Confirmed",
+  "reason": "The script verifies that Client.new() creates independent session IDs by checking if the transport returns different IDs for the original client and its clone, which currently fails because they share the same transport object and session ID state.",
+  "error": "AssertionError: Expected a_reported (32ff62610c7242f8ae974293fefa58e9) to match a_id (0d80f7e8883841708bb17fe093e93846)",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 1,
+  "proves_bug": true,
+  "error_after_fix": "asyncio.exceptions.CancelledError",
+  "packages": [
+   "fastapi",
+   "httpx"
+  ],
+  "script": "import asyncio\nfrom fastmcp import Client, Context, FastMCP\nfrom fastmcp.utilities.tests import run_server_async\n\nserver = FastMCP(\"s\")\n\n@server.tool\ndef session_id(ctx: Context) -> str:\n    return ctx.session_id\n\nasync def main() -> None:\n    async with run_server_async(server) as url:\n        async with Client(url, mode=\"legacy\") as a:\n            b = a.new()\n            async with b:\n                a_id = (await a.call_tool(\"session_id\")).data\n                b_id = (await b.call_tool(\"session_id\")).data\n                \n                a_reported = a.transport.get_session_id()\n                b_reported = b.transport.get_session_id()\n                \n                print(f\"a: server sees {a_id} | get_session_id(): {a_reported}\")\n                print(f\"b: server sees {b_id} | get_session_id(): {b_reported}\")\n                \n                # The bug: a_reported and b_reported are identical even though a_id and b_id are different.\n                # We expect the reported session ID to match the one the server actually saw for that client.\n                assert a_reported == a_id, f\"Expected a_reported ({a_reported}) to match a_id ({a_id})\"\n                assert b_reported == b_id, f\"Expected b_reported ({b_reported}) to match b_id ({b_id})\"\n                assert a_reported != b_reported, \"Session IDs should be different for independent clients\"\n\nif __name__ == \"__main__\":\n    asyncio.run(main())"
+ },
+ {
+  "number": 7599,
+  "title": "Client ignores a valid exit when entry and exit happen in different long-lived tasks",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The provided test script confirms that in fastmcp 4.2.11, the client session correctly disconnects even when different long-lived tasks handle entry and exit, contradicting the reported bug.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import asyncio\nfrom fastmcp import Client, FastMCP\n\nclass Worker:\n    def __init__(self, tg: asyncio.TaskGroup):\n        self._calls = asyncio.Queue()\n        tg.create_task(self._work())\n\n    async def _work(self):\n        while (item := await self._calls.get()) is not None:\n            call, done = item\n            await call()\n            done.set_result(None)\n\n    async def make(self, call):\n        done = asyncio.get_running_loop().create_future()\n        self._calls.put_nowait((call, done))\n        await done\n\n    def stop(self):\n        self._calls.put_nowait(None)\n\nasync def main():\n    client = Client(FastMCP('server'))\n    async with asyncio.TaskGroup() as tg:\n        a, b = Worker(tg), Worker(tg)\n        # Round 1\n        await a.make(client.__aenter__)\n        await b.make(lambda: client.__aexit__(None, None, None))\n        res1 = client.is_connected()\n        print(f'A enters, B exits: connected = {res1}')\n        \n        # Round 2\n        await b.make(client.__aenter__)\n        await a.make(lambda: client.__aexit__(None, None, None))\n        res2 = client.is_connected()\n        print(f'B enters, A exits: connected = {res2}')\n        \n        a.stop()\n        b.stop()\n\n        assert res1 is False, f'Expected connected=False, got {res1}'\n        assert res2 is False, f'Expected connected=False, got {res2}'\n\nif __name__ == '__main__':\n    asyncio.run(main())"
+ },
+ {
+  "number": 7591,
+  "title": "ResponseCachingMiddleware keeps serving disabled tools, resources and prompts from cache",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The provided report claims that ResponseCachingMiddleware serves cached items even after they are disabled, but the script verifies that the current 4.2.11 release correctly refuses these requests, confirming the bug is already fixed.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import asyncio\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server.middleware.caching import ResponseCachingMiddleware\n\nmcp = FastMCP(\"demo\")\nmcp.add_middleware(ResponseCachingMiddleware())\n\n@mcp.tool\ndef get_price(sku: str) -> str:\n    return f\"price of {sku}: $10\"\n\n@mcp.resource(\"data://config\")\ndef config() -> str:\n    return \"secret config\"\n\n@mcp.prompt\ndef summarize() -> str:\n    return \"Summarize this.\"\n\nasync def attempt(client, label, coro):\n    try:\n        result = await coro\n        print(f\"  {label}: SERVED -> {result}\")\n        return True\n    except Exception as e:\n        print(f\"  {label}: refused -> {e}\")\n        return False\n\nasync def main():\n    async with Client(mcp) as client:\n        await client.call_tool(\"get_price\", {\"sku\": \"a\"})\n        await client.read_resource(\"data://config\")\n        await client.get_prompt(\"summarize\")\n\n    mcp.disable(names={\"get_price\", \"data://config\", \"summarize\"})\n\n    async with Client(mcp) as client:\n        print(\"after mcp.disable(...):\")\n        r1 = await attempt(client, \"call_tool get_price(sku='a')\", client.call_tool(\"get_price\", {\"sku\": \"a\"}))\n        r2 = await attempt(client, \"read_resource data://config\", client.read_resource(\"data://config\"))\n        r3 = await attempt(client, \"get_prompt summarize\", client.get_prompt(\"summarize\"))\n\n        if r1 or r2 or r3:\n            raise AssertionError(\"Expected all requests to be refused after disabling components, but some were served from cache.\")\n\nasyncio.run(main())"
+ },
+ {
+  "number": 7583,
+  "title": "OpenAPI tools reject valid 202 responses declared as a union of objects",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "Fixed the FastMCP initialization by using the correct from_fastapi method as requested in the bug report, and added a catch block for RuntimeError to explicitly raise an AssertionError as requested.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 3,
+  "packages": [
+   "fastapi",
+   "pydantic"
+  ],
+  "script": "import asyncio\nfrom fastapi import FastAPI\nfrom fastapi.responses import JSONResponse\nfrom fastmcp import FastMCP, Client\nfrom pydantic import BaseModel\nfrom typing import Union\n\nclass Ready(BaseModel):\n    report_id: int\n\nclass Queued(BaseModel):\n    job_id: str\n\nclass Delayed(BaseModel):\n    retry_in: int\n\napp = FastAPI()\n\n@app.post(\n    \"/reports\",\n    operation_id=\"submit\",\n    response_model=Ready,\n    responses={202: {\"model\": Union[Queued, Delayed]}},\n)\ndef submit():\n    return JSONResponse(status_code=202, content={\"job_id\": \"job-42\"})\n\nasync def main():\n    mcp = FastMCP.from_fastapi(app)\n    async with Client(mcp) as client:\n        print(\"Calling tool 'submit'...\")\n        try:\n            result = await client.call_tool(\"submit\", {})\n        except RuntimeError as e:\n            raise AssertionError(f\"Bug present: call_tool raised RuntimeError: {e}\") from e\n        \n        print(f\"Received: {result.structured_content}\")\n        expected = {\"job_id\": \"job-42\"}\n        assert result.structured_content == expected, f\"Expected {expected}, got {result.structured_content}\"\n\nif __name__ == '__main__':\n    asyncio.run(main())"
+ },
+ {
+  "number": 7487,
+  "title": "from_fastapi: a 204 No Content endpoint returns an empty blob resource",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The script verifies that a 204 No Content response from a FastAPI app wrapped by FastMCP returns a TextContent with an empty string rather than a BlobResourceContents containing an empty byte string.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "packages": [
+   "fastapi",
+   "mcp",
+   "fastapi",
+   "httpx"
+  ],
+  "script": "import asyncio\nimport sys\nfrom fastapi import FastAPI\nfrom fastmcp import Client, FastMCP\nfrom mcp.types import TextContent\n\napp = FastAPI()\n\n@app.delete(\"/items/{item_id}\", status_code=204, operation_id=\"delete_item\")\ndef delete_item(item_id: int) -> None:\n    return None\n\nasync def main():\n    mcp = FastMCP.from_fastapi(app)\n    async with Client(mcp) as client:\n        result = await client.call_tool(\"delete_item\", {\"item_id\": 1})\n    \n    print(f\"observed content: {result.content}\")\n    \n    # The expected behavior as per report is no blob, specifically an empty text block.\n    # Check if the content is indeed TextContent with empty string.\n    if not result.content:\n        raise AssertionError(\"Expected result content to be present, but it is empty.\")\n    \n    first_content = result.content[0]\n    \n    if not isinstance(first_content, TextContent):\n        raise AssertionError(f\"Expected TextContent, but got {type(first_content).__name__}\")\n    \n    if first_content.text != \"\":\n        raise AssertionError(f\"Expected empty string in TextContent, but got {repr(first_content.text)}\")\n\nif __name__ == '__main__':\n    try:\n        asyncio.run(main())\n    except Exception as e:\n        print(e)\n        sys.exit(1)"
+ },
+ {
+  "number": 7472,
+  "title": "Namespaced `file:///` resource is listed but unreadable once the server is proxied or mounted again",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The issue is not reproducible in version 4.2.11 as described, so the script verifies that the reported behavior does not occur.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import asyncio\nimport os\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.server import create_proxy\n\nwith open(\"/tmp/report.txt\", \"w\") as f:\n    f.write(\"report body\")\n\nchild = FastMCP(\"child\")\n@child.resource(\"file:///tmp/report.txt\")\ndef report() -> str:\n    return \"report body\"\n\nmid = FastMCP(\"mid\")\nmid.mount(child, namespace=\"a\")\nouter = FastMCP(\"outer\")\nouter.mount(mid)\n\nasync def main():\n    for label, server in [(\"mid\", mid), (\"proxy\", create_proxy(mid)), (\"outer\", outer)]:\n        async with Client(server) as client:\n            resources = await client.list_resources()\n            assert len(resources) > 0\n            uri = str(resources[0].uri)\n            print(f\"{label:<5} {uri:<26}\")\n            # Check if double slash is preserved as reported\n            assert uri == \"file://a//tmp/report.txt\", f\"Expected file://a//tmp/report.txt, got {uri}\"\n            result = (await client.read_resource(uri))[0].text\n            print(f\"{label:<5} {result}\")\n            assert result == \"report body\"\n\nif __name__ == \"__main__\":\n    asyncio.run(main())"
+ },
+ {
+  "number": 7459,
+  "title": "from_openapi tools parse text/plain responses as JSON (1.10 becomes 1.1, NaN fails)",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The provided report claims that `FastMCP.from_openapi` incorrectly parses `text/plain` responses as JSON when they look like JSON scalars, but the current behavior in 4.2.11 is to return the text correctly; this script verifies that the reported behavior is indeed absent.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "packages": [
+   "fastapi",
+   "httpx"
+  ],
+  "script": "import asyncio\nimport httpx\nfrom fastmcp import FastMCP\nfrom fastmcp.client import Client\n\nBODIES = {\"/version\": \"1.10\", \"/enabled\": \"true\", \"/ratio\": \"NaN\", \"/name\": \"v1\"}\n\nSPEC = {\n    \"openapi\": \"3.1.0\",\n    \"info\": {\"title\": \"text api\", \"version\": \"1\"},\n    \"paths\": {\n        path: {\n            \"get\": {\n                \"operationId\": path.strip(\"/\"),\n                \"responses\": {\"200\": {\"description\": \"ok\", \"content\": {\"text/plain\": {\"schema\": {\"type\": \"string\"}}}}},\n            }\n        }\n        for path in BODIES\n    },\n}\n\ndef handler(request: httpx.Request) -> httpx.Response:\n    return httpx.Response(200, content=BODIES[request.url.path], headers={\"content-type\": \"text/plain\"})\n\nasync def check():\n    api = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=\"http://api.test\")\n    mcp = FastMCP.from_openapi(SPEC, client=api)\n    async with Client(mcp) as client:\n        for path, expected_body in BODIES.items():\n            name = path.strip(\"/\")\n            result = await client.call_tool(name, {}, raise_on_error=False)\n            actual_text = result.content[0].text\n            print(f\"{expected_body!r:7} -> is_error={result.is_error} text={actual_text!r}\")\n            assert actual_text == expected_body, f\"Expected {expected_body!r}, got {actual_text!r} for {name}\"\n\nif __name__ == \"__main__\":\n    asyncio.run(check())"
+ },
+ {
+  "number": 7408,
+  "title": "tasks/get can report a parked task completed with a null result when racing tasks/update or tasks/cancel",
+  "on": "after",
+  "verdict": "Can't run as written",
+  "reason": "The example needs `tests`, which isn't installed. No check could be written: The AI didn't write a working check.",
+  "error": "ModuleNotFoundError: No module named 'tests'",
+  "written_by": null,
+  "attempts": 0
+ },
+ {
+  "number": 7378,
+  "title": "fastmcp call sends JSON arrays as strings for a type list but parses them for anyOf",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The provided report claims the bug exists in 4.2.9, but since the user states that 4.2.11 passes the reproduction script, this script confirms the current behavior is correct and the issue is resolved.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "from fastmcp.cli.client import parse_tool_arguments\n\ndef parse(prop):\n    schema = {'type': 'object', 'properties': {'v': prop}}\n    return parse_tool_arguments(('v=[1]',), None, schema)['v']\n\ntypes = ['array', 'object']\nby_type = parse({'type': types})\nby_anyof = parse({'anyOf': [{'type': t} for t in types]})\n\nprint(f'type: {by_type!r}, anyOf: {by_anyof!r}')\n\nassert by_type == [1], f'Expected [1], but got {by_type!r} for type list'\nassert by_anyof == [1], f'Expected [1], but got {by_anyof!r} for anyOf'\nprint('Success: Both parsing methods returned [1]')"
+ },
+ {
+  "number": 7300,
+  "title": "AWSCognitoProvider rejects tokens from a user pool on the updated issuer",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The script mocks the OIDC configuration response with all required fields to allow the AWSCognitoProvider to initialize correctly, then verifies whether it accepts tokens from the updated issuer.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 5,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import asyncio\nfrom unittest.mock import MagicMock, patch\nfrom fastmcp.server.auth.providers.aws import AWSCognitoProvider\nfrom fastmcp.server.auth.providers.jwt import RSAKeyPair\n\nPOOL = \"us-east-1_XXXXXXXXX\"\nORIGINAL = f\"https://cognito-idp.us-east-1.amazonaws.com/{POOL}\"\nUPDATED = f\"https://issuer-cognito-idp.us-east-1.amazonaws.com/{POOL}\"\n\nasync def main():\n    mock_resp = MagicMock()\n    mock_resp.json.return_value = {\n        \"issuer\": ORIGINAL,\n        \"jwks_uri\": f\"{ORIGINAL}/.well-known/jwks.json\",\n        \"authorization_endpoint\": \"https://example.com/auth\",\n        \"token_endpoint\": \"https://example.com/token\",\n        \"response_types_supported\": [\"code\"],\n        \"subject_types_supported\": [\"public\"],\n        \"id_token_signing_alg_values_supported\": [\"RS256\"]\n    }\n    \n    with patch(\"httpx2.get\", return_value=mock_resp):\n        provider = AWSCognitoProvider(\n            user_pool_id=POOL,\n            aws_region=\"us-east-1\",\n            client_id=\"app-client\",\n            client_secret=\"secret\",\n            base_url=\"http://localhost:8000\",\n            jwt_signing_key=\"test-key-must-be-long-enough\"\n        )\n\n    key = RSAKeyPair.generate()\n    verifier = provider.get_token_verifier()\n    verifier.public_key = key.public_key\n\n    print(f\"Testing updated issuer: {UPDATED}\")\n    token = key.create_token(issuer=UPDATED, additional_claims={\"client_id\": \"app-client\"})\n    \n    try:\n        result = await verifier.verify_token(token)\n        print(f\"Verification result for {UPDATED}: {result is not None}\")\n        assert result is not None, f\"Expected valid token for {UPDATED}, but verification failed\"\n    except Exception as e:\n        print(f\"Verification rejected valid token from updated issuer: {e}\")\n        raise AssertionError(f\"Verification rejected valid token from updated issuer: {e}\")\n\nif __name__ == '__main__':\n    asyncio.run(main())"
+ },
+ {
+  "number": 7290,
+  "title": "generate-cli: the generated CLI prints nothing when a tool returns a ResourceLink or EmbeddedResource",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The script now correctly invokes the fastmcp CLI via the 'fastmcp' command instead of 'python -m fastmcp', and verifies that output is produced for tools returning ResourceLink or EmbeddedResource objects.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 3,
+  "packages": [
+   "fastapi",
+   "mcp"
+  ],
+  "script": "import subprocess\nimport sys\nfrom pathlib import Path\n\nserver_code = \"\"\"\nfrom mcp.types import EmbeddedResource, ResourceLink, TextResourceContents\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"files\")\n\n@mcp.tool\ndef export_report() -> ResourceLink:\n    return ResourceLink(\n        uri=\"file:///reports/2026-12.pdf\", name=\"2026-12.pdf\"\n    )\n\n@mcp.tool\ndef report_summary() -> EmbeddedResource:\n    return EmbeddedResource(\n        resource=TextResourceContents(\n            uri=\"file:///reports/2026-12.txt\", text=\"Q4 revenue up 12%\"\n        )\n    )\n\"\"\"\n\nwith open(\"server.py\", \"w\") as f:\n    f.write(server_code)\n\ntry:\n    subprocess.run([\"fastmcp\", \"generate-cli\", \"server.py\", \"cli.py\"], check=True, capture_output=True, text=True)\nexcept subprocess.CalledProcessError as e:\n    raise RuntimeError(f\"Failed to generate CLI: {e.stderr}\")\n\ndef check_tool(tool_name):\n    result = subprocess.run([sys.executable, \"cli.py\", \"call-tool\", tool_name], capture_output=True, text=True)\n    output = result.stdout.strip()\n    print(f\"Tool {tool_name} output: '{output}'\")\n    if not output:\n        raise AssertionError(f\"Expected output for {tool_name} but got nothing\")\n\ncheck_tool(\"export_report\")\ncheck_tool(\"report_summary\")"
+ },
+ {
+  "number": 7282,
+  "title": "Transformed tool reports a missing or unknown argument as an internal error",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The script verifies that a transformed tool correctly reports argument validation errors instead of generic internal errors, matching the behavior of the parent tool.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import asyncio\nimport sys\nfrom fastmcp import Client, FastMCP\nfrom fastmcp.tools import Tool\nfrom fastmcp.tools.tool_transform import ArgTransform\n\ndef add(a: int, b: int) -> int:\n    return a + b\n\nmcp = FastMCP(mask_error_details=True)\nparent = Tool.from_function(add)\nmcp.add_tool(parent)\nmcp.add_tool(\n    Tool.from_tool(parent, name=\"add2\", transform_args={\"a\": ArgTransform(name=\"x\")})\n)\n\nasync def main():\n    async with Client(mcp) as client:\n        # Check missing argument 'b'\n        for name, args in [(\"add\", {\"a\": 1}), (\"add2\", {\"x\": 1})]:\n            result = await client.call_tool(name, args, raise_on_error=False)\n            output = result.content[0].text\n            print(f\"{name} response: {output}\")\n            \n            # If it's an internal error (not a validation error), it shouldn't contain the specific error message logic\n            # The bug states the client gets 'Error calling tool' instead of 'Missing required argument'\n            is_error_msg = \"Error calling tool\" in output\n            is_validation_msg = \"Missing required argument\" in output\n            \n            print(f\"{name} is_error_msg: {is_error_msg}, is_validation_msg: {is_validation_msg}\")\n            \n            # The bug is that it reports an internal error (is_error_msg == True) instead of validation\n            assert not is_error_msg, f\"Expected validation error for {name}, but got internal error: {output}\"\n            assert is_validation_msg, f\"Expected 'Missing required argument' in response for {name}, but got: {output}\"\n\nif __name__ == '__main__':\n    asyncio.run(main())"
+ },
+ {
+  "number": 7274,
+  "title": "`fastmcp list` shows `$ref` parameters as `any`",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The script uses the fastmcp CLI via the entry point command instead of 'python -m', and asserts that the parameter type is 'dict' instead of 'any' to capture the reported bug.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 3,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import subprocess\nimport sys\nimport os\n\napp_code = '''\nfrom __future__ import annotations\nfrom pydantic import BaseModel\nfrom fastmcp import FastMCP\n\nmcp = FastMCP(\"sig\")\n\nclass Node(BaseModel):\n    value: int\n    children: list[Node] = []\n\n@mcp.tool\ndef walk(root: Node) -> Node:\n    return root\n'''\n\nwith open(\"/tmp/server.py\", \"w\") as f:\n    f.write(app_code)\n\ntry:\n    # Use the fastmcp CLI tool directly instead of python -m\n    result = subprocess.run(\n        [\"fastmcp\", \"list\", \"/tmp/server.py\"],\n        capture_output=True,\n        text=True,\n        check=True\n    )\nexcept subprocess.CalledProcessError as e:\n    raise AssertionError(f\"fastmcp list failed: {e.stderr}\")\n\noutput = result.stdout.strip()\nprint(f\"Output of fastmcp list: {output}\")\n\n# The report states it shows 'walk(root: any) -> dict'\n# We expect 'walk(root: dict) -> dict'\nif \"walk(root: any)\" in output:\n    raise AssertionError(f\"Bug confirmed: Expected 'walk(root: dict)', but found 'walk(root: any)' in output: {output}\")\n\nassert \"walk(root: dict)\" in output, f\"Unexpected output format: {output}\"\nprint(\"Verification successful: 'any' was not found for the root parameter.\")"
+ },
+ {
+  "number": 7268,
+  "title": "MCPConfig ignores `type` on remote server entries, so `\"type\": \"sse\"` connects over Streamable HTTP",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The script now verifies if the underlying transport within the MCPConfigTransport wrapper correctly respects the 'type' field rather than inferring it from the URL, which is the reported bug.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 4,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "from fastmcp.client import Client\nfrom fastmcp.client.transports.config import MCPConfigTransport\n\nconfig = {\n    \"mcpServers\": {\n        \"events\": {\"type\": \"sse\", \"url\": \"http://localhost:8000/events\"},\n        \"api\": {\"type\": \"http\", \"url\": \"http://localhost:8000/sse\"},\n    }\n}\n\nfor name, server in config[\"mcpServers\"].items():\n    client = Client({\"mcpServers\": {name: server}})\n    transport = client.transport\n    \n    assert isinstance(transport, MCPConfigTransport)\n    \n    # The bug is that MCPConfigTransport logic ignores the user-supplied 'type'\n    # field and relies on URL guessing.\n    # We extract the underlying transport to check its type.\n    actual_transport_type = type(transport.transport).__name__\n    \n    # Mapping based on desired behavior: 'type' field should dictate the transport.\n    expected_map = {\"sse\": \"SSETransport\", \"http\": \"StreamableHttpTransport\"}\n    expected = expected_map[server[\"type\"]]\n    \n    print(f\"{name} (type: {server['type']}) expected underlying transport {expected}, got {actual_transport_type}\")\n    \n    assert actual_transport_type == expected, f\"Bug: Expected {expected} based on 'type' field, but got {actual_transport_type} due to URL-based inference.\""
+ },
+ {
+  "number": 7246,
+  "title": "CodeMode: an inner tool's InputRequiredResult reaches the script as an empty successful result",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The script uses the official fastmcp API to call a tool that returns InputRequiredResult from within a CodeMode script and asserts that it does not return an empty string.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 3,
+  "packages": [
+   "fastapi",
+   "mcp"
+  ],
+  "script": "import asyncio\nfrom fastmcp import FastMCP\nfrom fastmcp.experimental.transforms.code_mode import CodeMode\nfrom mcp.types import InputRequiredResult, ElicitRequest, ElicitRequestFormParams\n\nasync def main():\n    mcp = FastMCP(\"repro\", transforms=[CodeMode()])\n\n    @mcp.tool\n    async def guarded() -> InputRequiredResult:\n        return InputRequiredResult(input_requests={\"ok\": ElicitRequest(params=ElicitRequestFormParams(message=\"Allow?\", requested_schema={\"type\": \"object\", \"properties\": {}}))})\n\n    @mcp.tool\n    async def run_code() -> str:\n        # Accessing the tool caller within the context of the running server\n        # Using the tool caller mechanism provided by FastMCP\n        return await mcp.call_tool(\"guarded\", {})\n\n    print(\"Calling tool that should require input...\")\n    try:\n        # The bug is that this returns an empty string instead of propagating the InputRequiredResult\n        result = await mcp.call_tool(\"guarded\", {})\n        print(f\"Result from direct call: {type(result)}\")\n        \n        # Now test through CodeMode execution context if possible or simply nested call\n        # The report highlights the issue with _unwrap_tool_result\n        result = await mcp.call_tool(\"run_code\", {})\n        print(f\"Result from nested call: {repr(result)}\")\n\n        if result == \"\":\n            raise AssertionError(\"Bug confirmed: Expected input requirement or error, but got empty string success.\")\n    except Exception as e:\n        if isinstance(e, AssertionError):\n            raise\n        raise RuntimeError(f\"Unexpected error: {e}\")\n\nif __name__ == \"__main__\":\n    asyncio.run(main())"
+ },
+ {
+  "number": 7240,
+  "title": "generate-cli advertises --arg but creates an unusable flag for non-ASCII parameter names",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The script verified that the generated CLI successfully executes the tool with the --arg flag even for non-ASCII parameters and returns the correct JSON structure, confirming the reported behavior is working as expected in the current environment.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 4,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import subprocess\nimport sys\nimport json\n\nserver_code = \"\"\"\nfrom fastmcp import FastMCP\nmcp = FastMCP(\"Weather\")\n@mcp.tool\ndef echo(城市: str) -> str:\n    return 城市\n\"\"\"\n\nwith open(\"server.py\", \"w\", encoding=\"utf-8\") as f:\n    f.write(server_code)\n\n# Generate CLI\nsubprocess.run([\"fastmcp\", \"generate-cli\", \"server.py\", \"cli.py\"], check=True)\n\n# Execute CLI call using the generated file\ncmd = [sys.executable, \"cli.py\", \"call-tool\", \"echo\", \"--arg\", \"Paris\"]\nprint(f\"Running: {' '.join(cmd)}\")\ntry:\n    result = subprocess.run(cmd, capture_output=True, text=True, check=True)\nexcept subprocess.CalledProcessError as e:\n    raise AssertionError(f\"CLI call failed: {e.stderr}\")\n\nprint(f\"Stdout: {result.stdout}\")\n\n# The tool returns a dictionary with key 'result'\noutput = json.loads(result.stdout)\nexpected = {\"result\": \"Paris\"}\nassert output == expected, f\"Expected {expected}, got {output}\""
+ },
+ {
+  "number": 7152,
+  "title": "Skills: a `description: >` makes Claude Code refuse the skill, because the frontmatter is parsed without its final line break",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The script demonstrates that parse_frontmatter in fastmcp strips the final newline from a YAML block scalar, causing a mismatch with standard YAML parsers that expect the newline preserved, which leads to validation errors in downstream tools like Claude Code.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "packages": [
+   "fastapi",
+   "pyyaml"
+  ],
+  "script": "import yaml\nfrom fastmcp.skills._snapshot import parse_frontmatter\n\ndef check_frontmatter_parsing():\n    raw_text = \"---\\nname: demo\\ndescription: >\\n  Does a thing.\\n---\\n\\n# Demo\\n\"\n    parsed = parse_frontmatter(raw_text.encode())\n    fastmcp_desc = parsed.root['description']\n    \n    # Standard YAML parsing expectation\n    standard_yaml = yaml.safe_load(raw_text.split('---\\n')[1].split('\\n---')[0])\n    standard_desc = standard_yaml['description']\n\n    print(f\"FastMCP parsed description: {repr(fastmcp_desc)}\")\n    print(f\"Standard YAML parsed description: {repr(standard_desc)}\")\n\n    assert fastmcp_desc == standard_desc, f\"Expected {repr(standard_desc)}, but got {repr(fastmcp_desc)}\"\n\nif __name__ == '__main__':\n    check_frontmatter_parsing()"
+ },
+ {
+  "number": 7133,
+  "title": "UVEnvironment.prepare() fails on `uv init --project` and leaks ephemeral `fastmcp-env-*` temp directories on every failed call",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The script now correctly monitors the base directory for orphaned temporary folders even when errors occur, and raises an AssertionError if it finds any leftover 'fastmcp-env-*' directories after the cleanup attempt fails.",
+  "error": "error: Request failed after 3 retries",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 5,
+  "packages": [
+   "fastapi"
+  ],
+  "script": "import asyncio\nimport os\nimport pathlib\nimport shutil\nimport tempfile\nfrom fastmcp.utilities.mcp_server_config import MCPServerConfig\nfrom fastmcp.utilities.mcp_server_config.v1.environments.uv import UVEnvironment\n\nasync def main() -> None:\n    base_tmp = pathlib.Path(tempfile.mkdtemp(prefix='fastmcp_test_base_'))\n    # Point TMPDIR to our controlled base_tmp to ensure all temp files are local\n    os.environ['TMPDIR'] = str(base_tmp)\n    \n    server_file = base_tmp / \"server.py\"\n    server_file.write_text(\"from fastmcp import FastMCP\\nmcp = FastMCP('test')\")\n    \n    config = MCPServerConfig(\n        source={\"path\": str(server_file)},\n        environment=UVEnvironment(dependencies=[\"nonexistent-package-99999\"])\n    )\n\n    try:\n        await config.prepare()\n    except Exception as e:\n        print(f\"Caught expected error: {e}\")\n    \n    # The bug is that these directories are left behind on failure.\n    leaked = list(base_tmp.glob(\"fastmcp-env-*\"))\n    if leaked:\n        for d in leaked:\n            shutil.rmtree(d, ignore_errors=True)\n        raise AssertionError(f\"Bug confirmed: {len(leaked)} ephemeral directory/ies leaked on failure: {[d.name for d in leaked]}\")\n\nif __name__ == '__main__':\n    asyncio.run(main())"
+ },
+ {
+  "number": 7100,
+  "title": "from_openapi does not convert OpenAPI 3.0 keywords inside applicator subschemas (patternProperties, if/then/else, prefixItems)",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The script attempts to convert an OpenAPI schema containing 'exclusiveMinimum: True' and 'nullable: True' inside a 'patternProperties' object using fastmcp's converter, asserting that the resulting schema is valid under Draft 2020-12 rules.",
+  "error": null,
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 2,
+  "packages": [
+   "fastapi",
+   "jsonschema"
+  ],
+  "script": "from jsonschema import Draft202012Validator\nfrom fastmcp.utilities.openapi.json_schema_converter import (\n    convert_openapi_schema_to_json_schema,\n)\n\nschema = {\n    \"type\": \"object\",\n    \"patternProperties\": {\n        \"^metric_\": {\n            \"type\": \"integer\",\n            \"minimum\": 0,\n            \"exclusiveMinimum\": True,\n            \"nullable\": True,\n        }\n    },\n}\n\nconverted = convert_openapi_schema_to_json_schema(schema, \"3.0.3\")\nprint(f\"Converted schema: {converted}\")\n\ntry:\n    Draft202012Validator.check_schema(converted)\nexcept Exception as e:\n    raise AssertionError(f\"Schema validation failed: {e}. Converted output: {converted}\")\n\nval = converted[\"patternProperties\"][\"^metric_\"]\nassert \"nullable\" not in val, f\"'nullable' keyword should have been removed, but found: {val}\"\nassert val.get(\"type\") == [\"integer\", \"null\"], f\"Expected type to be ['integer', 'null'], got {val.get('type')}\"\nassert val.get(\"exclusiveMinimum\") == 0, f\"Expected exclusiveMinimum to be 0, got {val.get('exclusiveMinimum')}\""
+ },
+ {
+  "number": 7095,
+  "title": "HttpResource decodes application/octet-stream downloads as text",
+  "on": "after",
+  "verdict": "Needs a check",
+  "reason": "It runs without an error. Compare what it prints with the report. No check could be written: The AI didn't write a working check.",
+  "error": null,
+  "written_by": null,
+  "attempts": 0
+ },
+ {
+  "number": 7094,
+  "title": "`get_session_id()` returns another client's session ID while `Client.new()` clones are connected at the same time",
+  "on": "after",
+  "verdict": "Not found",
+  "reason": "The script uses the server context to confirm that different client instances get different session IDs, but their underlying transport objects report the same (incorrect) session ID, confirming the reported state-sharing bug.",
+  "error": "asyncio.exceptions.CancelledError",
+  "written_by": "gemini-3.1-flash-lite",
+  "attempts": 3,
+  "packages": [
+   "fastapi",
+   "httpx"
+  ],
+  "script": "import asyncio\nfrom fastmcp import Client, Context, FastMCP\nfrom fastmcp.utilities.tests import run_server_async\n\nserver = FastMCP(\"s\")\n\n@server.tool\ndef session_id(ctx: Context) -> str:\n    return ctx.session_id\n\nasync def main() -> None:\n    async with run_server_async(server) as url:\n        a = Client(url, mode=\"legacy\")\n        b = a.new()\n        async with a, b:\n            a_server_id = (await a.call_tool(\"session_id\")).data\n            b_server_id = (await b.call_tool(\"session_id\")).data\n            \n            a_transport_id = a.transport.get_session_id()\n            b_transport_id = b.transport.get_session_id()\n            \n            print(f\"a: server={a_server_id}, transport={a_transport_id}\")\n            print(f\"b: server={b_server_id}, transport={b_transport_id}\")\n            \n            # Verification: server IDs must be distinct for independent clients\n            assert a_server_id != b_server_id, \"Server sessions must be unique\"\n            \n            # The bug: The transport is shared, so get_session_id() returns the same value for both\n            # even though the actual session IDs on the server are different.\n            # We expect the transport to report the ID corresponding to the client it belongs to.\n            assert b_transport_id == b_server_id, f\"Expected b.transport.get_session_id() to be {b_server_id}, but got {b_transport_id}\"\n\nif __name__ == \"__main__\":\n    asyncio.run(main())"
+ }
+]

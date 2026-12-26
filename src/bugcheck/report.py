@@ -7,7 +7,7 @@ from datetime import datetime
 
 from bugcheck.check import Observation, Project, Verdict, judge, observe
 from bugcheck.issue import example_script
-from bugcheck.model import Model
+from bugcheck.pool import Pool
 from bugcheck.sandbox import Sandbox
 from bugcheck.write_check import instructions, question, write_check
 
@@ -31,7 +31,7 @@ def check_report(
     project: Project,
     release: tuple[str, datetime],
     sandbox: Sandbox,
-    model: Model | None = None,
+    model: Pool | None = None,
 ) -> Result:
     """Run the report's own example, and a check that the model writes from it.
 

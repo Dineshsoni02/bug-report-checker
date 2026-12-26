@@ -8,19 +8,21 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 from bugcheck.check import Observation, Project, load_project, observe
 from bugcheck.issue import reported_version
-from bugcheck.model import Model, ModelError, load_model
+from bugcheck.model import ModelError
+from bugcheck.pool import Pool, load_models
 from bugcheck.releases import stable_releases, version_key, version_to_test
 from bugcheck.report import Result, check_report
 from bugcheck.sandbox import Sandbox, SandboxError
 
 NO_KEY = (
     "No key for a model was found, so this only runs the report's own example. "
-    "The [model] entry in bugcheck.toml names the variable that holds the key."
+    "bugcheck.toml names the variables that can hold one."
 )
 
 
@@ -36,7 +38,7 @@ def fetch_issue(repository: str, number: int) -> dict:
 
 
 def check_issue(
-    repository: str, issue: dict, project: Project, model: Model | None = None
+    repository: str, issue: dict, project: Project, models: Sequence = ()
 ) -> str:
     """Check a report on the release it is about and on the latest one."""
     body = (issue["body"] or "").replace("\r\n", "\n")
@@ -49,19 +51,23 @@ def check_issue(
     if version is None:
         return f"{heading}\n**No release.** Nothing was published before this report.\n"
 
-    sandbox, notes = Sandbox(), []
+    sandbox, pool = Sandbox(), Pool(models)
     report = (issue["title"], body, project, (version, created), sandbox)
+    failed = "Models that failed, so the next one took over:"
     try:
-        result = check_report(*report, model)
-    except ModelError as error:
+        result = check_report(*report, pool if models else None)
+    except ModelError:
         result = check_report(*report)
-        notes.append(f"No check was written, because the model failed: {error}")
+        failed = "No check was written, because every model failed:"
     seen = [result.seen] if result.seen else []
     latest = max(releases, key=version_key)
     if result.script and latest != version:
         release = (latest, datetime.now(UTC))
         seen += observe(sandbox, result.project, result.script, [release])
-    return "\n".join([heading, describe(result, version, seen), *notes])
+    lines = [heading, describe(result, version, seen)]
+    if pool.problems:
+        lines += [failed, "", *(f"- {problem}" for problem in pool.problems), ""]
+    return "\n".join(lines)
 
 
 def describe(result: Result, version: str, seen: list[Observation]) -> str:
@@ -81,7 +87,7 @@ def describe(result: Result, version: str, seen: list[Observation]) -> str:
     if result.script:
         source = "The example, as written in the report:"
         if result.written_by:
-            source = f"The check, written by {result.written_by}. Read it before you "
+            source = f"The check, made with {result.written_by}. Read it before you "
             source += "rely on it:"
         lines += ["", source, "", "```python", result.script.rstrip(), "```"]
     return "\n".join([*lines, ""])
@@ -102,10 +108,10 @@ def main() -> int:
     try:
         issue = fetch_issue(options.repository, options.issue)
         project = load_project(options.settings, options.repository)
-        model = None if options.no_ai else load_model(options.settings)
-        if model is None and not options.no_ai:
+        models = [] if options.no_ai else load_models(options.settings)
+        if not models and not options.no_ai:
             print(NO_KEY, file=sys.stderr)
-        print(check_issue(options.repository, issue, project, model))
+        print(check_issue(options.repository, issue, project, models))
     except (SandboxError, urllib.error.URLError) as error:
         print(f"bugcheck could not check this issue: {error}", file=sys.stderr)
         return 1

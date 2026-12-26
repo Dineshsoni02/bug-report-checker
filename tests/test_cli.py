@@ -42,7 +42,7 @@ def runs(monkeypatch):
 class FakeModel:
     name = "test-model"
 
-    def ask(self, messages, schema):
+    def ask(self, messages, schema, tries):
         if schema is REVIEW:
             return {"explanation": "", "shows_the_bug": True}
         return {
@@ -53,9 +53,11 @@ class FakeModel:
         }
 
 
-class BrokenModel(FakeModel):
-    def ask(self, messages, schema):
-        raise ModelError("No answer")
+class BrokenModel:
+    name = "broken-model"
+
+    def ask(self, messages, schema, tries):
+        raise ModelError("No answer from broken-model: 429")
 
 
 def test_confirmed_bug_that_is_already_fixed(runs):
@@ -73,21 +75,36 @@ def test_check_written_by_the_model(runs):
     runs[EXAMPLE, "1.0"] = PASSED
     runs[CHECK, "1.0"] = runs[CHECK, "1.1"] = FAILED_CHECK
 
-    text = cli.check_issue("acme/acme", ISSUE, Project("acme"), FakeModel())
+    text = cli.check_issue("acme/acme", ISSUE, Project("acme"), [FakeModel()])
 
     assert "**Confirmed on 1.0.** It returns 0 instead of 1." in text
     assert "It still fails on 1.1, the latest release." in text
-    assert "The check, written by test-model." in text
+    assert "The check, made with test-model." in text
     assert CHECK in text
+    assert "Models that failed" not in text
 
 
-def test_example_is_still_reported_when_the_model_fails(runs):
+def test_next_model_takes_over(runs):
+    runs[EXAMPLE, "1.0"] = PASSED
+    runs[CHECK, "1.0"] = runs[CHECK, "1.1"] = FAILED_CHECK
+    models = [BrokenModel(), FakeModel()]
+
+    text = cli.check_issue("acme/acme", ISSUE, Project("acme"), models)
+
+    assert "**Confirmed on 1.0.**" in text
+    assert "The check, made with test-model." in text
+    assert "so the next one took over:" in text
+    assert "- No answer from broken-model: 429" in text
+
+
+def test_example_is_still_reported_when_every_model_fails(runs):
     runs[EXAMPLE, "1.0"] = runs[EXAMPLE, "1.1"] = PASSED
 
-    text = cli.check_issue("acme/acme", ISSUE, Project("acme"), BrokenModel())
+    text = cli.check_issue("acme/acme", ISSUE, Project("acme"), [BrokenModel()])
 
     assert "**Needs a check on 1.0.**" in text
-    assert "No check was written, because the model failed: No answer" in text
+    assert "because every model failed:" in text
+    assert "- No answer from broken-model: 429" in text
 
 
 def test_report_without_an_example_or_a_model(runs):
@@ -104,7 +121,7 @@ def test_missing_key_is_only_mentioned_if_ai_was_wanted(
 ):
     runs[EXAMPLE, "1.0"] = runs[EXAMPLE, "1.1"] = PASSED
     monkeypatch.setattr(cli, "fetch_issue", lambda repository, number: ISSUE)
-    monkeypatch.setattr(cli, "load_model", lambda settings: None)
+    monkeypatch.setattr(cli, "load_models", lambda settings: [])
     monkeypatch.setattr("sys.argv", ["bugcheck", "acme/acme", "7", *options])
 
     assert cli.main() == 0

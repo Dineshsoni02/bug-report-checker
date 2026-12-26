@@ -1,4 +1,4 @@
-"""Scores the whole tool, with the model, on reports with a known answer.
+"""Scores the whole tool, with one model, on reports with a known answer.
 
 Every report is checked on two releases:
 
@@ -6,24 +6,29 @@ Every report is checked on two releases:
   proven if the same script then passes on the release with the fix;
 - the one with the fix, where it isn't. A confirmed bug is a false alarm.
 
-The model never sees the fix, or what its script does on the other release.
+The model never sees the fix, or what its script does on the other release. Only
+one model is asked, because the score of a mix would say nothing about any of them.
 
     python eval/run_ai.py dev_cases.json      # for tuning the prompt
     python eval/run_ai.py cases.json          # for the final score
+    python eval/run_ai.py cases.json 2        # the same again, to see how much it varies
 """
 
+import argparse
 import hashlib
 import json
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from bugcheck.check import Verdict, load_project, observe, proves_bug
-from bugcheck.model import Model, ModelError, load_model
+from bugcheck.claude import Claude
+from bugcheck.model import Model, ModelError
+from bugcheck.pool import load_models
 from bugcheck.report import check_report
 from bugcheck.sandbox import Sandbox, SandboxError
 
@@ -33,7 +38,7 @@ PROJECT = load_project(SETTINGS, "PrefectHQ/fastmcp")
 SANDBOX = Sandbox()
 ANSWERS = HERE / ".answers"
 
-# The free tier allows 15 requests a minute.
+# The free tier of Gemini allows 15 requests a minute.
 SECONDS_APART = 60 / 14
 _turn = threading.Lock()
 _next_request = 0.0
@@ -52,7 +57,7 @@ def wait_for_turn() -> None:
 class SavedAnswers:
     """A model whose answers are kept on disk, so a repeated run asks nothing twice."""
 
-    model: Model
+    model: Model | Claude
     sample: int
 
     @property
@@ -108,29 +113,34 @@ def check(case: dict, on: str, model: SavedAnswers) -> dict:
     return outcome
 
 
-def main(
-    cases_file: str,
-    sample: str = "1",
-    only: str = "before,after",
-    other_model: str | None = None,
-    numbers: str = "",
-) -> None:
-    cases = json.loads((HERE / cases_file).read_text("utf-8"))
-    if numbers:
-        cases = [case for case in cases if str(case["number"]) in numbers.split(",")]
-    model = load_model(SETTINGS)
-    if model is None:
-        sys.exit("Set the variable named in bugcheck.toml to an API key.")
-    if other_model and other_model != "-":
-        model = replace(model, name=other_model)
-    model = SavedAnswers(model, int(sample))
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Score one model.")
+    parser.add_argument("cases", help="cases.json or dev_cases.json")
+    parser.add_argument("sample", type=int, nargs="?", default=1, help="which run")
+    parser.add_argument("--model", help="its name in bugcheck.toml, if not the first")
+    parser.add_argument("--on", choices=["before", "after"], help="only this release")
+    parser.add_argument("--only", type=int, nargs="+", help="only these issues")
+    options = parser.parse_args()
+
+    models = {model.name: model for model in load_models(SETTINGS)}
+    name = options.model or next(iter(models), None)
+    if name not in models:
+        sys.exit(f"bugcheck.toml has no model {name or ''} with a key.")
+    model = SavedAnswers(models[name], options.sample)
+    cases = json.loads((HERE / options.cases).read_text("utf-8"))
+    if options.only:
+        cases = [case for case in cases if case["number"] in options.only]
+    releases = [options.on] if options.on else ["before", "after"]
+
     started = time.monotonic()
-    jobs = [(case, on) for on in only.split(",") for case in cases]
+    jobs = [(case, on) for on in releases for case in cases]
     with ThreadPoolExecutor(12) as pool:
         outcomes = list(pool.map(lambda job: check(*job, model), jobs))
 
-    if not numbers:
-        out = HERE / "results" / f"{Path(cases_file).stem}.{model.name}.{sample}.json"
+    if not (options.only or options.on):
+        out = (
+            HERE / "results" / f"{Path(options.cases).stem}.{name}.{model.sample}.json"
+        )
         out.parent.mkdir(exist_ok=True)
         text = json.dumps(outcomes, indent=1, ensure_ascii=False)
         out.write_text(f"{text}\n", "utf-8")
@@ -171,4 +181,4 @@ def score(outcomes: list[dict]) -> str:
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    main(*sys.argv[1:])
+    main()

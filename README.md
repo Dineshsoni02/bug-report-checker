@@ -18,7 +18,7 @@ The script follows, as a starting point for a regression test. With [this fix](h
 
 ## Try it
 
-You need Python 3.11 or newer, Docker, and a [Gemini API key](https://aistudio.google.com/api-keys). The free tier is enough: a report takes about 3 of its 500 requests a day.
+You need Python 3.11 or newer, Docker, and a key for at least one of the models below. Gemini's free tier is enough: a report takes about 3 requests, and Gemini 3.5 Flash-Lite allows 500 a day.
 
 In a virtual environment:
 
@@ -27,9 +27,19 @@ pip install -e .
 bugcheck PrefectHQ/fastmcp 7851
 ```
 
-Put the key in the environment variable `AUTODOC_API_KEY`, or change that name in `bugcheck.toml`. The same file says which model to use and how to install each project. Any service with an OpenAI-style API works.
-
 With `--no-ai`, it only runs the report's own example and sends nothing to a model.
+
+### Models
+
+The tool asks these models in order and skips those without a key. If one fails or reaches its limit, the next one takes over in the middle of the conversation. The report says which models answered and which failed.
+
+| Model | Key goes in | Cost |
+|---|---|---|
+| Gemini 3.5 Flash-Lite, then 3.1 Flash-Lite | `AUTODOC_API_KEY` ([get one](https://aistudio.google.com/api-keys)) | free, with a daily limit for each |
+| Grok 4.7 | `BUGCHECK_GROK_KEY` ([get one](https://console.x.ai/team/default/api-keys)) | paid |
+| Claude Opus 5.6 | `BUGCHECK_CLAUDE_KEY` ([get one](https://platform.claude.com/keys/api-keys)), after `pip install -e ".[claude]"` | paid |
+
+`bugcheck.toml` holds this list, and how to install each project. You can change the order, the models and the names of the variables there, and add any other service with an OpenAI-style chat API that can answer in a JSON schema.
 
 ## How it works
 
@@ -43,17 +53,19 @@ The model's word is never enough to confirm a bug. Every script runs twice, and 
 
 ## Results
 
-The test uses 20 FastMCP bugs that were reported in December 2026 and have been fixed since. [A script](eval/select_cases.py) picked them by a fixed rule. The instructions for the model were tuned on 20 older bugs, and the model itself dates from July 2026, so it can't have learned about any of the 20 in its training.
+The test uses 20 FastMCP bugs that were reported in December 2026 and have been fixed since. [A script](eval/select_cases.py) picked them by a fixed rule. The instructions for the models were tuned on 20 older bugs, and never with Gemini 3.1. The two models date from July and May 2026, so they can't have learned about any of the 20 in their training.
 
-| | Without AI | With AI, run 1 | With AI, run 2 |
-|---|---|---|---|
-| **Proven:** the script fails on the release with the bug and passes on the one with the fix | 4 of 20 | 14 of 20 | 15 of 20 |
-| **Too strict:** the script shows the bug, but still fails after the fix | 0 | 3 | 1 |
-| **Missed** | 16 | 3 | 3 |
-| **Not finished** | 0 | 0 | 1 |
-| **False alarms** on the release with the fix | 0 of 20 | 0 of 20 | 0 of 17 |
+| | Without AI | Gemini 3.5 Flash-Lite, run 1 | Gemini 3.5 Flash-Lite, run 2 | Gemini 3.1 Flash-Lite |
+|---|---|---|---|---|
+| **Proven:** the script fails on the release with the bug and passes on the one with the fix | 4 of 20 | 14 of 20 | 15 of 20 | 14 of 20 |
+| **Too strict:** the script shows the bug, but still fails after the fix | 0 | 3 | 1 | 2 |
+| **Missed** | 16 | 3 | 3 | 4 |
+| **Not finished** | 0 | 0 | 1 | 0 |
+| **False alarms** on the release with the fix | 0 of 20 | 0 of 20 | 0 of 17 | 0 of 20 |
 
+- Each run asks one model only, without the others as a fallback. Grok and Claude haven't been measured.
 - Without AI, the tool can only run the report's own example, and most examples print something instead of checking it.
+- The models don't always fail on the same bugs: 12 of the 20 were proven in all three runs, and 17 in at least one.
 - The scripts that are too strict are the weak point. One insists on the words "validation error", while the fixed release says "Missing required argument(s)".
 - Run 2 reached the free tier's limit of 500 requests a day with 4 of its 40 checks left.
 - Twenty bugs from one project are a small sample. All of these reports include a Python example. Reports without one haven't been measured and are probably harder.
@@ -63,6 +75,7 @@ Every verdict and script is in `eval/results`. To repeat the test:
 ```
 python eval/run_baseline.py cases.json
 python eval/run_ai.py cases.json 1
+python eval/run_ai.py cases.json 1 --model gemini-3.1-flash-lite
 ```
 
 ## The sandbox
@@ -75,6 +88,6 @@ A container is not a perfect barrier: it wouldn't stop an attack on the Linux ke
 
 - It handles Python packages on PyPI. So far it has only been measured on FastMCP, and only been run on Windows.
 - **Read a check before you rely on it.** It can test the wrong thing, and a report could try to trick the model into writing a check that always fails.
-- On Gemini's free tier, Google may use what you send to improve its products. Use a paid key or `--no-ai` for reports that aren't public.
+- The report goes to every model that is asked. On Gemini's free tier, Google may use it to improve its products. For reports that aren't public, use only services you trust with them, or `--no-ai`.
 
 Downloaded packages stay in a Docker volume. `docker volume rm bugcheck-data` removes them.

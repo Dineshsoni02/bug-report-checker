@@ -8,8 +8,11 @@ dependencies = []
 [project.scripts]
 bugcheck = "bugcheck.cli:main"
 
+[project.optional-dependencies]
+claude = ["anthropic>=2.25,<3"]
+
 [dependency-groups]
-dev = ["pytest", "pytest-xdist", "ruff"]
+dev = ["anthropic>=2.25,<3", "pytest", "pytest-xdist", "ruff"]
 
 [build-system]
 requires = ["hatchling"]

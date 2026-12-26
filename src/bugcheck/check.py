@@ -11,7 +11,7 @@ from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 
-from bugcheck.sandbox import Run, Sandbox
+from bugcheck.sandbox import SCRIPT_PATH, Run, Sandbox
 
 # Each script runs this often, to notice results that change from run to run.
 REPEATS = 2
@@ -77,6 +77,15 @@ class Observation:
         return None
 
     @property
+    def check_failed(self) -> bool:
+        """Whether an `assert` of the script itself failed, in every run.
+
+        One that fails inside a library doesn't count: the script crashed before
+        it could check anything.
+        """
+        return self.failed and all(_own_assert_failed(run.stderr) for run in self.runs)
+
+    @property
     def stable_output(self) -> list[str]:
         """The printed lines that were the same in every run.
 
@@ -89,6 +98,17 @@ class Observation:
             for line in self.runs[0].stdout.splitlines()
             if all(line in other for other in others)
         ]
+
+
+def _own_assert_failed(stderr: str) -> bool:
+    failed, file = False, None
+    for line in stderr.splitlines():
+        text = line.strip(" |+-")
+        if frame := re.match(r'File "([^"]+)", line \d+', text):
+            file = frame[1]
+        elif re.match(r"AssertionError\b", text):
+            failed = file == SCRIPT_PATH
+    return failed
 
 
 def observe(
@@ -122,6 +142,9 @@ class Verdict(StrEnum):
     UNRELIABLE = "Gives different results from run to run"
     TIMED_OUT = "Did not finish"
     CANNOT_RUN = "Can't run as written"
+    NO_EXAMPLE = "No example"
+    NOT_FOUND = "Not found"
+    CANNOT_TEST = "Couldn't be tested"
 
 
 def judge(seen: Observation, report: str) -> tuple[Verdict, str]:

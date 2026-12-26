@@ -27,6 +27,7 @@ IMAGE = (
 VOLUME = "bugcheck-data"
 LABEL = "bugcheck"
 OUTPUT_LIMIT = 20_000
+SCRIPT_PATH = "/tmp/script.py"
 
 # A package name, optional extras and an optional exact version. Nothing else is
 # accepted, so a requirement can't be an option, a URL or a shell command.
@@ -51,10 +52,11 @@ touch "$ENV_PATH/.ready"
 # The script arrives on stdin, so no folder of this computer is ever mounted.
 # Only the end of the output is kept, because that is where a traceback is.
 _RUN = """
+export PATH="$ENV_PATH/bin:$PATH"
 cd /tmp
 cat > script.py
 started=$(date +%s)
-timeout -k 2 "$TIME_LIMIT" "$ENV_PATH/bin/python" script.py \
+timeout -k 2 "$TIME_LIMIT" python /tmp/script.py \
     < /dev/null > stdout.txt 2> stderr.txt
 code=$?
 tail -c "$OUTPUT_LIMIT" stdout.txt
@@ -81,7 +83,7 @@ class Run:
 class Sandbox:
     """Safe to share between threads. Never runs more than `max_containers`."""
 
-    def __init__(self, time_limit: int = 30, max_containers: int = 8) -> None:
+    def __init__(self, time_limit: int = 60, max_containers: int = 8) -> None:
         self.time_limit = time_limit
         self._slots = threading.BoundedSemaphore(max_containers)
 

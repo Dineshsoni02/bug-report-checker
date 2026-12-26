@@ -11,9 +11,11 @@ import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 
-from bugcheck.check import Observation, Project, judge, load_project, observe
-from bugcheck.issue import example_script, reported_version
+from bugcheck.check import Observation, Project, load_project, observe
+from bugcheck.issue import reported_version
+from bugcheck.model import Model, ModelError, load_model
 from bugcheck.releases import stable_releases, version_key, version_to_test
+from bugcheck.report import Result, check_report
 from bugcheck.sandbox import Sandbox, SandboxError
 
 
@@ -28,45 +30,56 @@ def fetch_issue(repository: str, number: int) -> dict:
         return json.load(response)
 
 
-def check_issue(repository: str, issue: dict, project: Project) -> str:
-    """Test a report's example on the reported and the latest release."""
+def check_issue(
+    repository: str, issue: dict, project: Project, model: Model | None = None
+) -> str:
+    """Check a report on the release it is about and on the latest one."""
     body = (issue["body"] or "").replace("\r\n", "\n")
-    title = f"# {repository}#{issue['number']}: {issue['title']}\n"
-    script = example_script(body, project.package)
-    if script is None:
-        return f"{title}\n**No example.** The report has no complete Python example.\n"
-
+    heading = f"# {repository}#{issue['number']}: {issue['title']}\n"
     created = datetime.fromisoformat(issue["created_at"])
     releases = stable_releases(project.package)
     version = version_to_test(
         releases, reported_version(body, project.package), created
     )
     if version is None:
-        return f"{title}\n**No release.** Nothing was published before this report.\n"
-    versions = [(version, created)]
+        return f"{heading}\n**No release.** Nothing was published before this report.\n"
+
+    sandbox, notes = Sandbox(), []
+    report = (issue["title"], body, project, (version, created), sandbox)
+    try:
+        result = check_report(*report, model)
+    except ModelError as error:
+        result = check_report(*report)
+        notes.append(f"No check was written, because the model failed: {error}")
+    seen = [result.seen] if result.seen else []
     latest = max(releases, key=version_key)
-    if latest != version:
-        versions.append((latest, datetime.now(UTC)))
-    seen = observe(Sandbox(), project, script, versions)
-    return title + describe(body, script, seen)
+    if result.script and latest != version:
+        release = (latest, datetime.now(UTC))
+        seen += observe(sandbox, result.project, result.script, [release])
+    return "\n".join([heading, describe(result, version, seen), *notes])
 
 
-def describe(body: str, script: str, seen: list[Observation]) -> str:
-    verdict, reason = judge(seen[0], body)
-    lines = ["", f"**{verdict} on {seen[0].version}.** {reason}"]
-    if seen[0].failed and len(seen) > 1:
+def describe(result: Result, version: str, seen: list[Observation]) -> str:
+    lines = [f"**{result.verdict} on {version}.** {result.reason}"]
+    if len(seen) > 1 and seen[0].failed:
         now = "no longer fails" if seen[1].passed else "still fails"
         lines += ["", f"It {now} on {seen[1].version}, the latest release."]
-    lines += ["", "| Version | Result |", "|---|---|"]
+    if seen:
+        lines += ["", "| Version | Result |", "|---|---|"]
     for item in seen:
-        result = "no error" if item.passed else f"`{item.error or 'stopped'}`"
-        lines.append(f"| {item.version} | {result} |")
+        outcome = "no error" if item.passed else f"`{item.error or 'stopped'}`"
+        lines.append(f"| {item.version} | {outcome} |")
     for item in seen:
         if item.stable_output:
             printed = "\n".join(item.stable_output[-15:])
             lines += ["", f"Printed on {item.version}:", "", "```text", printed, "```"]
-    lines += ["", "The example, as written in the report:", "", "```python"]
-    return "\n".join([*lines, script.rstrip(), "```", ""])
+    if result.script:
+        source = "The example, as written in the report:"
+        if result.written_by:
+            source = f"The check, written by {result.written_by}. Read it before you "
+            source += "rely on it:"
+        lines += ["", source, "", "```python", result.script.rstrip(), "```"]
+    return "\n".join([*lines, ""])
 
 
 def main() -> int:
@@ -74,12 +87,18 @@ def main() -> int:
     parser.add_argument("repository", help="for example PrefectHQ/fastmcp")
     parser.add_argument("issue", type=int, help="the issue number")
     parser.add_argument("--settings", type=Path, default=Path("bugcheck.toml"))
+    parser.add_argument(
+        "--no-ai",
+        action="store_true",
+        help="only run the report's own example, and send nothing to a model",
+    )
     options = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
     try:
         issue = fetch_issue(options.repository, options.issue)
         project = load_project(options.settings, options.repository)
-        print(check_issue(options.repository, issue, project))
+        model = None if options.no_ai else load_model(options.settings)
+        print(check_issue(options.repository, issue, project, model))
     except (SandboxError, urllib.error.URLError) as error:
         print(f"bugcheck could not check this issue: {error}", file=sys.stderr)
         return 1

@@ -9,7 +9,11 @@ Takes the newest closed bug reports of FastMCP that meet all of these:
 
 Needs the GitHub CLI and a clone of FastMCP:
 
-    python eval/select_cases.py path/to/fastmcp
+    python eval/select_cases.py path/to/fastmcp eval/cases.json
+    python eval/select_cases.py path/to/fastmcp eval/dev_cases.json 2026-12-06
+
+The second set is older than the first. Prompts are tuned on it, so that the
+first set stays unseen until the final score.
 """
 
 import json
@@ -24,7 +28,6 @@ from bugcheck.issue import example_script, reported_version
 from bugcheck.releases import stable_releases, version_key, version_to_test
 
 CASES = 20
-OUT = Path(__file__).with_name("cases.json")
 LIBRARY = re.compile(r"(fastmcp_\w+|src)/.*\.py$")
 QUERY = """
 query($after: String) { repository(owner: "PrefectHQ", name: "fastmcp") {
@@ -68,11 +71,13 @@ def library_fix(issue: dict) -> dict | None:
     return max(fixes, key=lambda pull: pull["mergedAt"], default=None)
 
 
-def main(clone: str) -> None:
+def main(clone: str, out: str, created_before: str = "9999") -> None:
     releases = stable_releases("fastmcp")
     skipped: Counter[str] = Counter()
     cases = []
     for issue in closed_bugs():
+        if issue["createdAt"] >= created_before:
+            continue
         body = issue["body"].replace("\r\n", "\n")
         labels = {label["name"] for label in issue["labels"]["nodes"]}
         if "lang:ts" in labels:
@@ -112,7 +117,8 @@ def main(clone: str) -> None:
         )
         if len(cases) == CASES:
             break
-    OUT.write_text(json.dumps(cases, indent=1, ensure_ascii=False) + "\n", "utf-8")
+    text = json.dumps(cases, indent=1, ensure_ascii=False)
+    Path(out).write_text(f"{text}\n", "utf-8")
     print(
         f"{len(cases)} cases, {cases[-1]['created'][:10]} to {cases[0]['created'][:10]}"
     )
@@ -125,4 +131,4 @@ def main(clone: str) -> None:
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    main(sys.argv[1])
+    main(*sys.argv[1:])

@@ -1,5 +1,11 @@
-# How to install each project so that the code in its bug reports can run.
+# The language model that writes checks. Any service with an OpenAI-style API works.
+# `key_variable` names the environment variable that holds the key.
+[model]
+name = "gemini-3.5-flash-lite"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+key_variable = "AUTODOC_API_KEY"
 
+# How to install each project so that the code in its bug reports can run.
 ["PrefectHQ/fastmcp"]
 package = "fastmcp"
 extras = ["apps", "code-mode", "events", "tasks"]

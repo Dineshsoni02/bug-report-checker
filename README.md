@@ -37,7 +37,7 @@ The tool asks these models in order and skips those without a key. If one fails 
 
 | Model | Key goes in | Cost |
 |---|---|---|
-| Gemini 3.5 Flash-Lite, then 3.1 Flash-Lite | `AUTODOC_API_KEY` ([get one](https://aistudio.google.com/api-keys)) | free, with a daily limit for each |
+| Gemini 3.5 Flash-Lite, then 3.1 Flash-Lite | `BUGCHECK_GEMINI_KEY` ([get one](https://aistudio.google.com/api-keys)) | free, with a daily limit for each |
 | Grok 4.7 | `BUGCHECK_GROK_KEY` ([get one](https://console.x.ai/team/default/api-keys)) | paid |
 | Claude Opus 5.6 | `BUGCHECK_CLAUDE_KEY` ([get one](https://platform.claude.com/keys/api-keys)), after `pip install -e ".[claude]"` | paid |
 
@@ -88,7 +88,7 @@ A container is not a perfect barrier: it wouldn't stop an attack on the Linux ke
 
 ## Limits
 
-- It handles Python packages on PyPI. So far it has only been measured on FastMCP, and only been run on Windows.
+- It handles Python packages on PyPI. So far it has only been measured on FastMCP and used on Windows. Its tests also pass on Linux.
 - **Read a check before you rely on it.** It can test the wrong thing, and a report could try to trick the model into writing a check that always fails.
 - The report goes to every model that is asked. On Gemini's free tier, Google may use it to improve its products. For reports that aren't public, use only services you trust with them, or `--no-ai`.
 

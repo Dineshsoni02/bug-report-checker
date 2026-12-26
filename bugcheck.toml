@@ -6,13 +6,13 @@
 [[models]]
 name = "gemini-3.5-flash-lite"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
-key_variable = "AUTODOC_API_KEY"
+key_variable = "BUGCHECK_GEMINI_KEY"
 
 # On Gemini's free tier, each model has a daily limit of its own.
 [[models]]
 name = "gemini-3.1-flash-lite"
 base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
-key_variable = "AUTODOC_API_KEY"
+key_variable = "BUGCHECK_GEMINI_KEY"
 
 [[models]]
 name = "grok-4.7"

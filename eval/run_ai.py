@@ -154,17 +154,18 @@ def summary(outcome: dict) -> str:
 
 
 def score(outcomes: list[dict]) -> str:
-    before = [outcome for outcome in outcomes if outcome["on"] == "before"]
-    after = [outcome for outcome in outcomes if outcome["on"] == "after"]
-    confirmed = [o for o in before if o.get("verdict") == Verdict.CONFIRMED]
+    """Count the finished checks only. One that was stopped shows nothing."""
+    finished = [outcome for outcome in outcomes if "stopped_by" not in outcome]
+    before = [outcome for outcome in finished if outcome["on"] == "before"]
+    after = [outcome for outcome in finished if outcome["on"] == "after"]
+    confirmed = [o for o in before if o["verdict"] == Verdict.CONFIRMED]
     proven = sum(outcome["proves_bug"] for outcome in confirmed)
-    alarms = sum(outcome.get("verdict") == Verdict.CONFIRMED for outcome in after)
-    stopped = sum("stopped_by" in outcome for outcome in outcomes)
+    alarms = sum(outcome["verdict"] == Verdict.CONFIRMED for outcome in after)
     return (
         f"\nWith the bug: {proven} of {len(before)} proven, "
         f"{len(confirmed) - proven} confirmed by a wrong check\n"
         f"Without the bug: {alarms} of {len(after)} confirmed (false alarms)\n"
-        f"Stopped by the model service or the sandbox: {stopped}"
+        f"Not finished: {len(outcomes) - len(finished)} of {len(outcomes)}"
     )
 
 

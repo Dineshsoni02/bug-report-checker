@@ -1,0 +1,598 @@
+[
+ {
+  "number": 7599,
+  "title": "Client ignores a valid exit when entry and exit happen in different long-lived tasks",
+  "before": "4.2.10",
+  "after": "4.2.11",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": true,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "A enters, B exits: connected = False",
+    "B enters, A exits: connected = True"
+   ]
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "A enters, B exits: connected = False",
+    "B enters, A exits: connected = False"
+   ]
+  }
+ },
+ {
+  "number": 7591,
+  "title": "ResponseCachingMiddleware keeps serving disabled tools, resources and prompts from cache",
+  "before": "4.2.10",
+  "after": "4.2.11",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": true,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "after mcp.disable(...):",
+    "  call_tool get_price(sku='a')  [cached args]: SERVED -> 'price of a: $10'",
+    "  call_tool get_price(sku='b')  [new args]  : refused -> Unknown tool: 'get_price'",
+    "  read_resource data://config              : SERVED -> 'secret config'",
+    "  get_prompt summarize                     : SERVED -> 'Summarize this.'"
+   ]
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "after mcp.disable(...):",
+    "  call_tool get_price(sku='a')  [cached args]: refused -> Unknown tool: 'get_price'",
+    "  call_tool get_price(sku='b')  [new args]  : refused -> Unknown tool: 'get_price'",
+    "  read_resource data://config              : refused -> Resource not found: 'data://config'",
+    "  get_prompt summarize                     : refused -> Unknown prompt: 'summarize'"
+   ]
+  }
+ },
+ {
+  "number": 7583,
+  "title": "OpenAPI tools reject valid 202 responses declared as a union of objects",
+  "before": "4.2.10",
+  "after": "4.2.11",
+  "verdict": "Confirmed",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": true,
+  "output_changes": true,
+  "on_before": {
+   "exit_codes": [
+    1,
+    1
+   ],
+   "error": "RuntimeError: Invalid structured content returned by tool submit: {'job_id': 'job-42'} is not valid under any of the given schemas",
+   "output": []
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "{'job_id': 'job-42'}"
+   ]
+  }
+ },
+ {
+  "number": 7487,
+  "title": "from_fastapi: a 204 No Content endpoint returns an empty blob resource",
+  "before": "4.2.10",
+  "after": "4.2.11",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": true,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "observed content: [EmbeddedResource(type='resource', resource=BlobResourceContents(uri='http://fastapi/items/1', mime_type='application/json', meta=None, blob=''), annotations=None, meta=None)]"
+   ]
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "observed content: [TextContent(type='text', text='', annotations=None, meta=None)]"
+   ]
+  }
+ },
+ {
+  "number": 7472,
+  "title": "Namespaced `file:///` resource is listed but unreadable once the server is proxied or mounted again",
+  "before": "4.2.10",
+  "after": "4.2.11",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": true,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": "MCPError: Resource not found: 'file://a/tmp/report.txt'",
+   "output": [
+    "mid   file://a//tmp/report.txt   report body",
+    "proxy file://a/tmp/report.txt    MCPError: Resource not found: 'file://a/tmp/report.txt'",
+    "outer file://a/tmp/report.txt    MCPError: Resource not found: 'file://a/tmp/report.txt'"
+   ]
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "mid   file://a//tmp/report.txt   report body",
+    "proxy file://a//tmp/report.txt   report body",
+    "outer file://a//tmp/report.txt   report body"
+   ]
+  }
+ },
+ {
+  "number": 7459,
+  "title": "from_openapi tools parse text/plain responses as JSON (1.10 becomes 1.1, NaN fails)",
+  "before": "4.2.10",
+  "after": "4.2.11",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": true,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "'1.10'  -> is_error=False text='{\"result\":1.1}'",
+    "'true'  -> is_error=False text='{\"result\":true}'",
+    "'NaN'   -> is_error=True text='Tool result contains a non-finite float (nan) at $.result; JSON cannot represent NaN or Infinity'",
+    "'v1'    -> is_error=False text='v1'"
+   ]
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "'1.10'  -> is_error=False text='1.10'",
+    "'true'  -> is_error=False text='true'",
+    "'NaN'   -> is_error=False text='NaN'",
+    "'v1'    -> is_error=False text='v1'"
+   ]
+  }
+ },
+ {
+  "number": 7408,
+  "title": "tasks/get can report a parked task completed with a null result when racing tasks/update or tasks/cancel",
+  "before": "4.2.9",
+  "after": "4.2.11",
+  "verdict": "Can't run as written",
+  "verdict_after_fix": "Can't run as written",
+  "proves_bug": false,
+  "output_changes": false,
+  "on_before": {
+   "exit_codes": [
+    1,
+    1
+   ],
+   "error": "ModuleNotFoundError: No module named 'tests'",
+   "output": []
+  },
+  "on_after": {
+   "exit_codes": [
+    1,
+    1
+   ],
+   "error": "ModuleNotFoundError: No module named 'tests'",
+   "output": []
+  }
+ },
+ {
+  "number": 7378,
+  "title": "fastmcp call sends JSON arrays as strings for a type list but parses them for anyOf",
+  "before": "4.2.9",
+  "after": "4.2.11",
+  "verdict": "Confirmed",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": true,
+  "output_changes": true,
+  "on_before": {
+   "exit_codes": [
+    1,
+    1
+   ],
+   "error": "AssertionError",
+   "output": [
+    "type: '[1]', anyOf: [1]"
+   ]
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "type: [1], anyOf: [1]"
+   ]
+  }
+ },
+ {
+  "number": 7300,
+  "title": "AWSCognitoProvider rejects tokens from a user pool on the updated issuer",
+  "before": "4.2.9",
+  "after": "4.2.11",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": true,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "discovery read from: https://cognito-idp.us-east-1.amazonaws.com/us-east-1_XXXXXXXXX/.well-known/openid-configuration",
+    "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_XXXXXXXXX -> True",
+    "https://issuer-cognito-idp.us-east-1.amazonaws.com/us-east-1_XXXXXXXXX -> False"
+   ]
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "discovery read from: https://cognito-idp.us-east-1.amazonaws.com/us-east-1_XXXXXXXXX/.well-known/openid-configuration",
+    "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_XXXXXXXXX -> True",
+    "https://issuer-cognito-idp.us-east-1.amazonaws.com/us-east-1_XXXXXXXXX -> True"
+   ]
+  }
+ },
+ {
+  "number": 7290,
+  "title": "generate-cli: the generated CLI prints nothing when a tool returns a ResourceLink or EmbeddedResource",
+  "before": "4.2.9",
+  "after": "4.2.10",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": false,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": []
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": []
+  }
+ },
+ {
+  "number": 7282,
+  "title": "Transformed tool reports a missing or unknown argument as an internal error",
+  "before": "4.2.9",
+  "after": "4.2.10",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": true,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": "TypeError: Missing required argument(s): b",
+   "output": [
+    "add -> 1 validation error for call[add]",
+    "add2 -> Error calling tool 'add2'"
+   ]
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "add -> 1 validation error for call[add]",
+    "add2 -> Missing required argument(s): b"
+   ]
+  }
+ },
+ {
+  "number": 7274,
+  "title": "`fastmcp list` shows `$ref` parameters as `any`",
+  "before": "4.2.9",
+  "after": "4.2.10",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": false,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": []
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": []
+  }
+ },
+ {
+  "number": 7268,
+  "title": "MCPConfig ignores `type` on remote server entries, so `\"type\": \"sse\"` connects over Streamable HTTP",
+  "before": "4.2.9",
+  "after": "4.2.10",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": true,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "events sse -> StreamableHttpTransport",
+    "api http -> SSETransport"
+   ]
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "events sse -> SSETransport",
+    "api http -> StreamableHttpTransport"
+   ]
+  }
+ },
+ {
+  "number": 7246,
+  "title": "CodeMode: an inner tool's InputRequiredResult reaches the script as an empty successful result",
+  "before": "4.2.8",
+  "after": "4.2.11",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": false,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": []
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": []
+  }
+ },
+ {
+  "number": 7240,
+  "title": "generate-cli advertises --arg but creates an unusable flag for non-ASCII parameter names",
+  "before": "4.2.8",
+  "after": "4.2.10",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": false,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": []
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": []
+  }
+ },
+ {
+  "number": 7152,
+  "title": "Skills: a `description: >` makes Claude Code refuse the skill, because the frontmatter is parsed without its final line break",
+  "before": "4.2.6",
+  "after": "4.2.10",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": true,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "'Does a thing.'",
+    "'Does a thing.\\n'"
+   ]
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "'Does a thing.\\n'",
+    "'Does a thing.\\n'"
+   ]
+  }
+ },
+ {
+  "number": 7133,
+  "title": "UVEnvironment.prepare() fails on `uv init --project` and leaks ephemeral `fastmcp-env-*` temp directories on every failed call",
+  "before": "4.2.7",
+  "after": "4.2.9",
+  "verdict": "Did not finish",
+  "verdict_after_fix": "Did not finish",
+  "proves_bug": false,
+  "output_changes": false,
+  "on_before": {
+   "exit_codes": [
+    124,
+    124
+   ],
+   "error": "error: Request failed after 3 retries",
+   "output": []
+  },
+  "on_after": {
+   "exit_codes": [
+    124,
+    124
+   ],
+   "error": "error: Request failed after 3 retries",
+   "output": []
+  }
+ },
+ {
+  "number": 7100,
+  "title": "from_openapi does not convert OpenAPI 3.0 keywords inside applicator subschemas (patternProperties, if/then/else, prefixItems)",
+  "before": "4.2.7",
+  "after": "4.2.9",
+  "verdict": "Confirmed",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": true,
+  "output_changes": false,
+  "on_before": {
+   "exit_codes": [
+    1,
+    1
+   ],
+   "error": "jsonschema.exceptions.SchemaError: True is not of type 'number'",
+   "output": []
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": []
+  }
+ },
+ {
+  "number": 7095,
+  "title": "HttpResource decodes application/octet-stream downloads as text",
+  "before": "4.2.7",
+  "after": "4.2.9",
+  "verdict": "Fails, but not as described",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": true,
+  "output_changes": true,
+  "on_before": {
+   "exit_codes": [
+    1,
+    1
+   ],
+   "error": "AttributeError: 'TextResourceContents' object has no attribute 'blob'",
+   "output": [
+    "TextResourceContents '\\x00\\ufffd\\ufffd\\x01'"
+   ]
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": null,
+   "output": [
+    "BlobResourceContents None"
+   ]
+  }
+ },
+ {
+  "number": 7094,
+  "title": "`get_session_id()` returns another client's session ID while `Client.new()` clones are connected at the same time",
+  "before": "4.2.7",
+  "after": "4.2.8",
+  "verdict": "Needs a check",
+  "verdict_after_fix": "Needs a check",
+  "proves_bug": false,
+  "output_changes": false,
+  "on_before": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": "asyncio.exceptions.CancelledError",
+   "output": []
+  },
+  "on_after": {
+   "exit_codes": [
+    0,
+    0
+   ],
+   "error": "asyncio.exceptions.CancelledError",
+   "output": []
+  }
+ }
+]

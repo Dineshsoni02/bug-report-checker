@@ -18,6 +18,11 @@ from bugcheck.releases import stable_releases, version_key, version_to_test
 from bugcheck.report import Result, check_report
 from bugcheck.sandbox import Sandbox, SandboxError
 
+NO_KEY = (
+    "No key for a model was found, so this only runs the report's own example. "
+    "The [model] entry in bugcheck.toml names the variable that holds the key."
+)
+
 
 def fetch_issue(repository: str, number: int) -> dict:
     request = urllib.request.Request(
@@ -98,6 +103,8 @@ def main() -> int:
         issue = fetch_issue(options.repository, options.issue)
         project = load_project(options.settings, options.repository)
         model = None if options.no_ai else load_model(options.settings)
+        if model is None and not options.no_ai:
+            print(NO_KEY, file=sys.stderr)
         print(check_issue(options.repository, issue, project, model))
     except (SandboxError, urllib.error.URLError) as error:
         print(f"bugcheck could not check this issue: {error}", file=sys.stderr)

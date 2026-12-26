@@ -1,7 +1,7 @@
 [project]
 name = "bug-report-checker"
 version = "0.1.0"
-description = "Runs the code in a GitHub bug report in a sandbox and says whether the bug is real"
+description = "Turns a GitHub bug report into a script that checks for the bug, and runs it in a sandbox"
 requires-python = ">=3.11"
 dependencies = []
 

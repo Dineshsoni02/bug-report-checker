@@ -96,3 +96,19 @@ def test_report_without_an_example_or_a_model(runs):
     text = cli.check_issue("acme/acme", issue, Project("acme"))
 
     assert "**No example on 1.0.**" in text
+
+
+@pytest.mark.parametrize(("options", "warned"), [([], True), (["--no-ai"], False)])
+def test_missing_key_is_only_mentioned_if_ai_was_wanted(
+    runs, monkeypatch, capsys, options, warned
+):
+    runs[EXAMPLE, "1.0"] = runs[EXAMPLE, "1.1"] = PASSED
+    monkeypatch.setattr(cli, "fetch_issue", lambda repository, number: ISSUE)
+    monkeypatch.setattr(cli, "load_model", lambda settings: None)
+    monkeypatch.setattr("sys.argv", ["bugcheck", "acme/acme", "7", *options])
+
+    assert cli.main() == 0
+
+    printed = capsys.readouterr()
+    assert "**Needs a check on 1.0.**" in printed.out
+    assert (cli.NO_KEY in printed.err) is warned

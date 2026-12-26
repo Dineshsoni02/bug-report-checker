@@ -2,6 +2,8 @@
 name = "bug-report-checker"
 version = "0.1.0"
 description = "Turns a GitHub bug report into a script that checks for the bug, and runs it in a sandbox"
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.11"
 dependencies = []
 

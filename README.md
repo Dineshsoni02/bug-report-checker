@@ -1,5 +1,7 @@
 # Bug report checker
 
+[![CI](https://github.com/Dineshsoni02/bug-report-checker/actions/workflows/ci.yml/badge.svg)](https://github.com/Dineshsoni02/bug-report-checker/actions/workflows/ci.yml)
+
 Maintainers of open-source projects have to reproduce a bug report before they can act on it. This tool does that step. Give it a GitHub issue, and it writes a small script that fails if the reported bug is there. It runs the script in a sandbox, on the release the report is about and on the latest one, and shows you the result.
 
 It only reads from GitHub.

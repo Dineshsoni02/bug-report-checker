@@ -8,13 +8,13 @@ It only reads from GitHub.
 
 ## Example
 
-`bugcheck PrefectHQ/fastmcp 7851` took 22 seconds and answered:
+`bugcheck PrefectHQ/fastmcp 7851` took 12 seconds, with the packages already downloaded, and answered:
 
-> **Confirmed on 4.2.11.** Tools returning map or zip iterators should return the expected list of items just like generators do, but currently they return an empty result.
+> **Confirmed on 4.2.11.** Tools returning iterators like map() or zip() should return the expected values instead of an empty result.
 >
 > | Version | Result |
 > |---|---|
-> | 4.2.11 | `AssertionError: Expected [1, 2] for with_map, got []` |
+> | 4.2.11 | `AssertionError: Expected [1, 2] for map, got []` |
 
 The script follows, as a starting point for a regression test. With [this fix](https://github.com/PrefectHQ/fastmcp/pull/7904) for the bug, it passes.
 
@@ -61,15 +61,14 @@ The test uses 20 FastMCP bugs that were reported in December 2026 and have been 
 |---|---|---|---|---|
 | **Proven:** the script fails on the release with the bug and passes on the one with the fix | 4 of 20 | 14 of 20 | 15 of 20 | 14 of 20 |
 | **Too strict:** the script shows the bug, but still fails after the fix | 0 | 3 | 1 | 2 |
-| **Missed** | 16 | 3 | 3 | 4 |
-| **Not finished** | 0 | 0 | 1 | 0 |
-| **False alarms** on the release with the fix | 0 of 20 | 0 of 20 | 0 of 17 | 0 of 20 |
+| **Missed** | 16 | 3 | 4 | 4 |
+| **False alarms** on the release with the fix | 0 of 20 | 0 of 20 | 0 of 20 | 0 of 20 |
 
 - Each run asks one model only, without the others as a fallback. Grok and Claude haven't been measured.
 - Without AI, the tool can only run the report's own example, and most examples print something instead of checking it.
 - The models don't always fail on the same bugs: 12 of the 20 were proven in all three runs, and 17 in at least one.
 - The scripts that are too strict are the weak point. One insists on the words "validation error", while the fixed release says "Missing required argument(s)".
-- Run 2 reached the free tier's limit of 500 requests a day with 4 of its 40 checks left.
+- Run 2 reached the free tier's limit of 500 requests a day with 4 of its 40 checks left, and was finished the next day. Some of the other checks were asked again then, because their scripts print things like the time. That changed none of the counts.
 - Twenty bugs from one project are a small sample. All of these reports include a Python example. Reports without one haven't been measured and are probably harder.
 
 Every verdict and script is in `eval/results`. To repeat the test:
